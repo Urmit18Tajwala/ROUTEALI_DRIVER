@@ -142,10 +142,9 @@ async function roadTimes(points, router) {
   return matrix;
 }
 
-const estimatedTimes = points => points.map(a => points.map(b => {
-  const kilometres = Math.hypot((a.lat - b.lat) * 111, (a.lon - b.lon) * 90.5);
-  return Math.round(kilometres * 1.25 / 35 * 3600);
-}));
+const FYSHWICK_PIN = {lat: -35.328240, lon: 149.174129};
+const estimatedMetres = (a, b) => 1250 * Math.hypot((a.lat - b.lat) * 111, (a.lon - b.lon) * 90.5);
+const estimatedTimes = points => points.map(a => points.map(b => Math.round(estimatedMetres(a, b) / 35000 * 3600)));
 
 async function timesFor(groups, options, useWarehouse) {
   const withWarehouseIndex = matrix => useWarehouse ? matrix :
@@ -155,10 +154,12 @@ async function timesFor(groups, options, useWarehouse) {
       lat: -35.332 + Math.cos(i * 2.4) * (i % 19 + 2) / 280,
       lon: 149.175 + Math.sin(i * 2.4) * (i % 19 + 2) / 250
     }));
-    if (useWarehouse) points.unshift({lat: -35.332, lon: 149.175});
-    return {matrix: withWarehouseIndex(estimatedTimes(points)), mode: 'sample'};
+    const depot = {lat: -35.332, lon: 149.175};
+    if (useWarehouse) points.unshift(depot);
+    return {matrix: withWarehouseIndex(estimatedTimes(points)), points: useWarehouse ? points : [depot, ...points], mode: 'sample'};
   }
-  const places = useWarehouse ? [{address: DEPOT, point: options.depotCoordinates}, ...groups] : groups;
+  const depot = validPoint(options.depotCoordinates) ? options.depotCoordinates : FYSHWICK_PIN;
+  const places = useWarehouse ? [{address: DEPOT, point: depot}, ...groups] : groups;
   const points = [];
   const missing = [];
   for (const place of places) {
@@ -177,9 +178,10 @@ async function timesFor(groups, options, useWarehouse) {
   if (missing.length) {
     throw new Error(`Missing verified coordinates or address matches for ${missing.length} stop(s): ${missing.slice(0, 6).join(' · ')}. Configure address lookup or add Latitude and Longitude to Excel and configure the warehouse pin.`);
   }
-  if (options.routerUrl) return {matrix: withWarehouseIndex(await roadTimes(points, options.routerUrl)), mode: 'roads'};
+  const routePoints = useWarehouse ? points : [depot, ...points];
+  if (options.routerUrl) return {matrix: withWarehouseIndex(await roadTimes(points, options.routerUrl)), points: routePoints, mode: 'roads'};
   if (!options.useEstimates) throw new Error('Configure road routing or explicitly allow estimated travel times.');
-  return {matrix: withWarehouseIndex(estimatedTimes(points)), mode: 'estimate'};
+  return {matrix: withWarehouseIndex(estimatedTimes(points)), points: routePoints, mode: 'estimate'};
 }
 
 export async function planRun(boxes, options) {
@@ -191,7 +193,7 @@ export async function planRun(boxes, options) {
 }
 
 async function planStops(groups, options, useWarehouse) {
-  const {matrix, mode} = await timesFor(groups, options, useWarehouse);
+  const {matrix, mode, points} = await timesFor(groups, options, useWarehouse);
   const stops = groups.flatMap((group, index) => {
     const loads = [];
     for (let start = 0; start < group.boxes.length; start += CAPACITY) {
@@ -200,7 +202,7 @@ async function planStops(groups, options, useWarehouse) {
     return loads;
   });
   const drafts = Array.from({length: options.drivers}, (_, index) => ({
-    number: index + 1, current: 0, spare: CAPACITY, seconds: 0, stops: [], boxes: {}, emails: {}, eventKinds: {}
+    number: index + 1, current: 0, spare: CAPACITY, seconds: 0, metres: 0, stops: [], boxes: {}, emails: {}, eventKinds: {}
   }));
   while (stops.length) {
     let best;
@@ -230,6 +232,9 @@ async function planStops(groups, options, useWarehouse) {
       route.spare = CAPACITY;
     }
     route.spare -= stop.boxes.length;
+    route.metres += reload
+      ? estimatedMetres(points[route.current], points[0]) + estimatedMetres(points[0], points[stop.position])
+      : estimatedMetres(points[route.current], points[stop.position]);
     route.current = stop.position;
     route.seconds += travel + 180;
     for (const box of stop.boxes) {
@@ -248,6 +253,7 @@ async function planStops(groups, options, useWarehouse) {
     return {
       manifest: {boxes: route.boxes}, contacts: {boxes: route.emails},
       number: route.number, seconds: Math.round(route.seconds), stops: route.stops,
+      warehouseMeters: Math.round(route.metres + estimatedMetres(points[route.current], points[0])),
       eventKinds: route.eventKinds, boxCount: Object.keys(route.boxes).length
     };
   });
