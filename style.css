@@ -88,3 +88,4 @@ body[data-portal="driver"] button { min-height: 44px; }
 .route-pin { display: grid; place-items: center; border: 2px solid #fff; border-radius: 50%;
   background: #20527b; color: #fff; font-size: 12px; font-weight: 750; }
 .route-pin.current-pin { background: #116747; }
+.delivery-review-actions { margin-top: 14px; }

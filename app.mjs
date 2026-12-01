@@ -552,6 +552,8 @@ function driverDesk(uid) {
   const select = document.querySelector('#my-route');
   const details = document.querySelector('#driver-details');
   const capturedPhotos = new Map();
+  const deliveryDrafts = new Map();
+  let deliveryReview = null;
   const trackingKey = 'fyshwick-active-route-' + uid;
   let camera, stopMap;
   let gpsTimer, gpsGeneration = 0, clearedCompletedRoute = false;
@@ -594,6 +596,8 @@ function driverDesk(uid) {
     assignment = route?.assignmentKey;
     const version = ++loadVersion;
     capturedPhotos.clear();
+    deliveryDrafts.clear();
+    deliveryReview = null;
     events = {};
     manifest = {};
     select.disabled = false;
@@ -691,10 +695,12 @@ function driverDesk(uid) {
     const index = currentStopIndex();
     if (index < 0) return '<section class="card"><h2>All stops complete</h2></section>';
     const stop = activeRoute.stops[index];
+    const box = nextDeliveryBox();
+    const pending = box && deliveryReview?.id === box.id ? renderDeliveryReview(box) : box ? driverBox(box) : '';
     return '<section class="card"><p class="muted">Current stop ' + (index + 1) + ' of ' + activeRoute.stops.length + '</p>'
       + '<h2>' + esc(stopLabel(stop)) + '</h2>'
       + '<a target="_blank" rel="noopener noreferrer" href="' + esc(drivingDirections(stop.address)) + '">Start driving directions</a>'
-      + (stop.kind === 'delivery' ? stop.boxes.map(driverBox).join('') : '<div class="stop">'
+      + (stop.kind === 'delivery' ? pending : '<div class="stop">'
         + '<button type="button" data-depot="' + esc(stop.id) + '">Mark depot stop complete</button></div>') + '</section>';
   }
 
@@ -807,27 +813,57 @@ function driverDesk(uid) {
     renderDriver();
   }
 
+  function nextDeliveryBox() {
+    if (!eventsLoaded) return undefined;
+    return activeRoute?.stops[currentStopIndex()]?.boxes?.find(box => !Object.hasOwn(events, box.id));
+  }
+
+  function deliveryHeading(box) {
+    const contact = manifest[box.id] || {};
+    const phone = String(contact.phone || '').replace(/[^\d+]/g, '');
+    return '<h3>' + esc(contact.name || box.order) + ' · Box ' + esc(box.box) + '</h3>'
+      + '<p>' + esc(box.order) + (phone ? ' · <a href="tel:' + esc(phone) + '">Call customer</a>' : '') + '</p>';
+  }
+
   function driverBox(box) {
     const contact = manifest[box.id] || {};
-    const result = events[box.id];
-    const phone = String(contact.phone || '').replace(/[^\d+]/g, '');
-    return '<div class="stop"><h3>' + esc(contact.name || box.order) + ' · Box ' + esc(box.box) + '</h3>'
-      + '<p>' + esc(box.order) + (phone ? ' · <a href="tel:' + esc(phone) + '">Call customer</a>' : '') + '</p>'
+    const draft = deliveryDrafts.get(box.id);
+    const failed = draft?.outcome === 'failed';
+    return '<div class="stop">' + deliveryHeading(box)
       + (contact.instructions ? '<p>' + esc(contact.instructions) + '</p>' : '')
-      + (result ? status(statuses[result.status], result.status) + ' <small>'
-        + esc(time(result.at?.toDate()) + (result.reason ? ' · ' + result.reason : '')) + '</small>'
-        : '<form data-delivery="' + esc(box.id) + '"><fieldset class="proof-picker"><legend>Delivery proof</legend>'
-          + '<button type="button" data-open-camera'
-          + ((capturedPhotos.get(box.id)?.length || 0) >= MAX_PROOF_PHOTOS ? ' disabled' : '') + '>Open camera</button>'
-          + '<div data-camera-preview hidden><video class="proof-camera" autoplay muted playsinline aria-label="Camera preview"></video>'
-          + '<div class="row"><button type="button" data-capture-photo disabled>Take photo</button>'
-          + '<button type="button" class="secondary" data-close-camera>Close camera</button></div></div>'
-          + '<p data-photo-count aria-live="polite">' + photoCount(capturedPhotos.get(box.id)?.length || 0) + '</p>'
-          + '<button type="button" class="secondary" data-clear-photos'
-          + (capturedPhotos.has(box.id) ? '' : ' hidden') + '>Clear photos</button></fieldset>'
-          + '<label>Delivery notes <input name="notes" maxlength="300" placeholder="Required if delivery fails"></label><div class="row">'
-          + '<button type="submit" value="delivered">Mark delivered</button>'
-          + '<button type="submit" class="secondary" value="failed">Record failure</button></div></form>') + '</div>';
+      + '<form data-delivery="' + esc(box.id) + '"><fieldset class="proof-picker"><legend>Delivery proof</legend>'
+      + '<button type="button" data-open-camera'
+      + ((capturedPhotos.get(box.id)?.length || 0) >= MAX_PROOF_PHOTOS ? ' disabled' : '') + '>Open camera</button>'
+      + '<div data-camera-preview hidden><video class="proof-camera" autoplay muted playsinline aria-label="Camera preview"></video>'
+      + '<div class="row"><button type="button" data-capture-photo disabled>Take photo</button>'
+      + '<button type="button" class="secondary" data-close-camera>Close camera</button></div></div>'
+      + '<p data-photo-count aria-live="polite">' + photoCount(capturedPhotos.get(box.id)?.length || 0) + '</p>'
+      + '<button type="button" class="secondary" data-clear-photos'
+      + (capturedPhotos.has(box.id) ? '' : ' hidden') + '>Clear photos</button></fieldset>'
+      + '<label>Delivery outcome <select name="outcome"><option value="delivered"' + (!failed ? ' selected' : '')
+      + '>Delivered</option><option value="failed"' + (failed ? ' selected' : '') + '>Could not deliver</option></select></label>'
+      + '<label>Delivery notes <input name="notes" maxlength="300" placeholder="Required if delivery fails" value="'
+      + esc(draft?.notes || '') + '"></label><div class="row">'
+      + '<button type="submit">Complete delivery</button></div></form></div>';
+  }
+
+  function renderDeliveryReview(box) {
+    const {outcome, notes, images} = deliveryReview;
+    return '<section class="stop" aria-labelledby="review-title"><h3 id="review-title" tabindex="-1">Review delivery</h3>'
+      + deliveryHeading(box)
+      + '<p><strong>Outcome</strong> ' + esc(outcome === 'failed' ? 'Could not deliver' : 'Delivered') + '</p>'
+      + '<p><strong>Delivery notes</strong> ' + esc(notes || 'None') + '</p>'
+      + (images.length ? '<div class="proof-gallery">' + images.map((image, i) =>
+        '<img class="proof" alt="Proof photo ' + (i + 1) + '" src="' + esc(image) + '">').join('') + '</div>'
+        : '<p class="muted">No proof photos will be saved.</p>')
+      + '<div class="row delivery-review-actions"><button class="secondary" type="button" data-update-delivery>Update details</button>'
+      + '<button type="button" data-next-delivery>Next delivery</button></div></section>';
+  }
+
+  function readDeliveryDraft(form) {
+    const fields = new FormData(form);
+    return {outcome: fields.get('outcome') === 'failed' ? 'failed' : 'delivered',
+      notes: String(fields.get('notes') || '')};
   }
 
   function photoCount(count) {
@@ -902,30 +938,48 @@ function driverDesk(uid) {
     const form = event.target.closest('form[data-delivery]');
     if (!form || !activeRoute || startResponse?.state !== 'ready') return;
     event.preventDefault();
-    const current = activeRoute.stops[currentStopIndex()];
-    if (!current?.boxes?.some(box => box.id === form.dataset.delivery)) return;
-    const button = event.submitter;
-    const routeId = activeRoute.id;
-    const formData = new FormData(form);
-    act(button, async () => {
-      const outcome = button.value;
-      const notes = String(formData.get('notes') || '').trim();
-      if (outcome === 'failed' && !notes) throw new Error('Enter delivery notes before recording a failed delivery.');
-      const id = form.dataset.delivery;
-      const images = outcome === 'delivered' ? capturedPhotos.get(id) || [] : [];
-      if (outcome === 'delivered' && !images.length) throw new Error('Take at least one proof photo.');
-      if (camera?.form === form) closeCamera();
-      if (activeRoute?.id !== routeId) throw new Error('The active route changed. Open the correct route and try again.');
-      await saveEvent(routeId, id, outcome, notes, images);
-      capturedPhotos.delete(id);
-      say(images.length ? 'Delivery saved with ' + images.length + (images.length === 1 ? ' photo.' : ' photos.') : 'Box status saved.');
+    const id = form.dataset.delivery;
+    if (nextDeliveryBox()?.id !== id) return;
+    act(event.submitter, async () => {
+      const draft = readDeliveryDraft(form);
+      deliveryDrafts.set(id, draft);
+      const notes = draft.notes.trim();
+      const images = draft.outcome === 'delivered' ? capturedPhotos.get(id) || [] : [];
+      if (draft.outcome === 'failed' && !notes) throw new Error('Enter delivery notes for a failed delivery.');
+      if (draft.outcome === 'delivered' && !images.length) throw new Error('Take at least one proof photo.');
+      deliveryReview = {id, outcome: draft.outcome, notes, images};
+      renderDriver();
+      details.querySelector('#review-title')?.focus();
     });
   });
+
+  for (const eventName of ['input', 'change']) {
+    details.addEventListener(eventName, event => {
+      const form = event.target.closest('form[data-delivery]');
+      if (form) deliveryDrafts.set(form.dataset.delivery, readDeliveryDraft(form));
+    });
+  }
   details.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button || !activeRoute) return;
     const form = button.closest('[data-delivery]');
-    if (button.hasAttribute('data-overview') || button.hasAttribute('data-overview-back')) {
+    if (button.hasAttribute('data-update-delivery')) {
+      deliveryReview = null;
+      renderDriver();
+      details.querySelector('form[data-delivery] input[name="notes"]')?.focus();
+    } else if (button.hasAttribute('data-next-delivery')) {
+      act(button, async () => {
+        const review = deliveryReview;
+        if (!review || nextDeliveryBox()?.id !== review.id || startResponse?.state !== 'ready') return;
+        const version = loadVersion;
+        await saveEvent(activeRoute.id, review.id, review.outcome, review.notes, review.images);
+        if (!active || version !== loadVersion) return;
+        deliveryDrafts.delete(review.id);
+        capturedPhotos.delete(review.id);
+        if (deliveryReview === review) deliveryReview = null;
+        say('Delivery details saved.');
+      });
+    } else if (button.hasAttribute('data-overview') || button.hasAttribute('data-overview-back')) {
       const next = button.dataset.overview || overview;
       overview = overview === next ? '' : next;
       renderDriver();
@@ -936,7 +990,6 @@ function driverDesk(uid) {
       details.querySelector(prompt === 'confirm' ? '[data-start-yes]' : prompt === 'reason' ? '[data-delay-form] input' : '[data-start-route]')?.focus();
     } else if (button.hasAttribute('data-start-yes')) {
       act(button, confirmStart);
-
     } else if (button.hasAttribute('data-open-camera')) {
       say();
       openCamera(form).catch(report);
