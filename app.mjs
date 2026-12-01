@@ -162,7 +162,11 @@ function staffDesk(role) {
     + '<p id="run-summary" class="muted"></p></section><section class="card">'
     + '<h2>Live driver locations</h2><div id="driver-map" aria-label="Map of Canberra driver locations" hidden></div>'
     + '<div id="location-list" class="stack"><p class="muted">Select a run to see driver locations.</p></div>'
-    + '</section><div id="route-list" class="stack"></div></section></div>';
+    + '</section><div id="route-list" class="stack"></div></section></div>'
+    + (owner ? '<dialog id="owner-proof-dialog" class="proof-dialog" aria-labelledby="owner-proof-title">'
+      + '<div class="row proof-dialog-header"><h2 id="owner-proof-title">Proof photos</h2>'
+      + '<form method="dialog"><button class="secondary">Close</button></form></div>'
+      + '<div id="owner-proof-content" aria-live="polite"></div></dialog>' : '');
   const runSelect = document.querySelector('#run-select');
   const routeList = document.querySelector('#route-list');
   const mapElement = document.querySelector('#driver-map');
@@ -318,6 +322,7 @@ function staffDesk(role) {
         start?.state === 'ready' || start?.state === 'ended' ? 'Driver started'
           : route.state === 'released' ? 'Awaiting driver start' : '');
       localText('delay-' + route.id, start?.state === 'delayed' ? 'Driver reason: ' + start.reason : '');
+      if (owner) renderProofIndex(route);
       routeList.querySelectorAll('[data-route-event="' + route.id + '"]').forEach(node => {
         const outcome = events[route.id]?.[node.dataset.eventId];
         node.textContent = outcome ? statuses[outcome.status] : 'Pending';
@@ -330,8 +335,25 @@ function staffDesk(role) {
     }
   }
 
+  function renderProofIndex(route) {
+    const panel = document.getElementById('proof-index-' + route.id);
+    if (!panel) return;
+    const outcomes = events[route.id] || {};
+    const boxes = route.stops.flatMap(stop => (stop.boxes || []).filter(box => outcomes[box.id]?.status === 'delivered')
+      .map(box => ({...box, address: stop.address})));
+    localText('proof-count-' + route.id, String(boxes.length));
+    const signature = boxes.map(box => box.id).join(',');
+    if (panel.dataset.signature === signature) return;
+    panel.dataset.signature = signature;
+    panel.innerHTML = boxes.length ? '<ul class="proof-index-list">' + boxes.map(box =>
+      '<li><div><strong>' + esc(box.order) + ' · Box ' + esc(box.box) + '</strong>'
+      + '<p class="muted">' + esc(box.address) + '</p></div>'
+      + '<button class="secondary" type="button" data-proof="' + esc(box.id) + '">View proof photos</button></li>').join('') + '</ul>'
+      : '<p class="muted">Photos appear here after a driver saves a delivered box.</p>';
+  }
+
   function renderRoutes() {
-    for (const node of routeList.querySelectorAll('details')) {
+    for (const node of routeList.querySelectorAll('details[data-route]')) {
       if (node.open) opened.add(node.dataset.route);
       else opened.delete(node.dataset.route);
     }
@@ -355,7 +377,9 @@ function staffDesk(role) {
       + '</div></form>';
     const customerDetails = owner
       ? '<div class="row"><button type="button" class="secondary" data-route-action="contacts">View customer details</button></div>'
-        + '<div data-contacts></div>' : '';
+        + '<div data-contacts></div>'
+        + '<details class="proof-index"><summary>Proof photos (<span id="proof-count-' + esc(route.id) + '">0</span>)</summary>'
+        + '<div id="proof-index-' + esc(route.id) + '"></div></details>' : '';
     const preview = route.stops.map(stop => {
       const label = stop.kind === 'reload' ? 'Warehouse reload' : stop.kind === 'return' ? 'Return to warehouse' : stop.address;
       const labels = (stop.boxes || [{id: stop.id}]).map(box => {
@@ -394,7 +418,11 @@ function staffDesk(role) {
     const route = routes.find(route => route.id === button.closest('[data-route]').dataset.route);
     if (!route) return;
     act(button, async () => {
-      if (button.dataset.proof) return showProof(button, route.id, button.dataset.proof);
+      if (button.dataset.proof) {
+        const box = route.stops.flatMap(stop => stop.boxes || []).find(item => item.id === button.dataset.proof);
+        if (box) return showProof(route.id, box);
+        return;
+      }
       const action = button.dataset.routeAction;
       if (action === 'contacts') {
         const panel = button.closest('[data-route]').querySelector('[data-contacts]');
@@ -523,28 +551,46 @@ async function changeRoute(expected, action, next = '') {
   });
 }
 
-async function showProof(button, routeId, id) {
-  const existing = button.parentElement.querySelector('.proof-gallery');
-  if (existing) {
-    existing.remove();
-    button.textContent = 'View proof photos';
-    return;
+async function showProof(routeId, box) {
+  const dialog = document.querySelector('#owner-proof-dialog');
+  const title = dialog.querySelector('#owner-proof-title');
+  const content = dialog.querySelector('#owner-proof-content');
+  title.textContent = box.order + ' · Box ' + box.box;
+  const loading = document.createElement('p');
+  loading.textContent = 'Loading proof photos…';
+  content.replaceChildren(loading);
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const proof = (await dbApi.getDoc(ref('routes', routeId, 'proofs', box.id))).data();
+    if (loading.parentElement !== content || !dialog.open) return;
+    const sources = (Array.isArray(proof?.images) ? proof.images : [proof?.image])
+      .filter(source => typeof source === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(source));
+    if (!sources.length) {
+      loading.textContent = 'No proof photos were saved for this box.';
+      return;
+    }
+    const gallery = document.createElement('div');
+    gallery.className = 'proof-gallery';
+    for (const [index, source] of sources.entries()) {
+      const image = document.createElement('img');
+      image.className = 'proof';
+      image.alt = 'Proof of delivery photo ' + (index + 1);
+      image.addEventListener('error', () => {
+        const error = document.createElement('p');
+        error.textContent = 'Photo ' + (index + 1) + ' could not be displayed.';
+        image.replaceWith(error);
+      }, {once: true});
+      image.src = source;
+      gallery.append(image);
+    }
+    content.replaceChildren(gallery);
+  } catch (error) {
+    if (loading.parentElement !== content || !dialog.open) return;
+    loading.textContent = error.code === 'permission-denied'
+      ? 'Firebase denied access to this proof. Check the owner account and the published Firestore rules.'
+      : 'The proof photos could not be loaded. Close this window and try again.';
   }
-  const proof = (await dbApi.getDoc(ref('routes', routeId, 'proofs', id))).data();
-  const sources = (Array.isArray(proof?.images) ? proof.images : [proof?.image])
-    .filter(source => typeof source === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(source));
-  if (!sources.length) throw new Error('Proof photos are unavailable.');
-  const gallery = document.createElement('div');
-  gallery.className = 'proof-gallery';
-  for (const [index, source] of sources.entries()) {
-    const image = document.createElement('img');
-    image.className = 'proof';
-    image.src = source;
-    image.alt = 'Proof of delivery photo ' + (index + 1);
-    gallery.append(image);
-  }
-  button.parentElement.append(gallery);
-  button.textContent = 'Hide proof photos';
 }
 
 function driverDesk(uid) {
