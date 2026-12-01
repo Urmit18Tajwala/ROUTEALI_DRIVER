@@ -652,10 +652,11 @@ function driverDesk(uid) {
     const route = activeRoute;
     const processed = Object.keys(events).filter(id => route.eventKinds[id] === 'box').length;
     const deliveries = route.stops.filter(stop => stop.kind === 'delivery').length;
-    const started = startResponse?.state === 'ready' || startResponse?.state === 'ended';
+    const ended = startResponse?.state === 'ended';
+    const started = startResponse?.state === 'ready' || ended;
     const complete = eventsLoaded && currentStopIndex() < 0;
-    select.disabled = started && !complete;
-    releasedRoutes.hidden = started && !complete;
+    select.disabled = ended || (started && !complete);
+    releasedRoutes.hidden = select.disabled;
     if (started && eventsLoaded) {
       if (!complete) sessionStorage.setItem(trackingKey, route.id);
       else if (!clearedCompletedRoute) {
@@ -663,6 +664,11 @@ function driverDesk(uid) {
         if (sessionStorage.getItem(trackingKey) === route.id) sessionStorage.removeItem(trackingKey);
         haltGps(true);
       }
+    }
+    if (ended && complete) {
+      details.innerHTML = '<section class="card"><h2 tabindex="-1" id="route-complete-title">Today’s route is complete</h2>'
+        + '<button type="button" data-route-logout>Log out</button></section>';
+      return;
     }
     const distance = Number.isInteger(route.warehouseMeters)
       ? (route.warehouseMeters / 1000).toLocaleString('en-AU', {maximumFractionDigits: 1}) + ' km estimated'
@@ -717,12 +723,11 @@ function driverDesk(uid) {
   }
 
   function renderRouteFinish() {
-    const ended = startResponse?.state === 'ended';
-    return '<section class="card"><h2>' + (ended ? 'Route ended' : 'All stops complete') + '</h2>'
+    return '<section class="card"><h2>All stops complete</h2>'
       + '<p><strong>Fyshwick warehouse</strong><br>' + esc(DEPOT) + '</p>'
       + '<div class="row"><a class="button secondary" target="_blank" rel="noopener noreferrer" href="'
       + esc(drivingDirections(DEPOT)) + '">Back to warehouse</a>'
-      + (ended ? '' : '<button type="button" data-end-route>End route</button>')
+      + '<button type="button" data-end-route>End route</button>'
       + '</div></section>';
   }
 
@@ -1041,12 +1046,25 @@ function driverDesk(uid) {
     const button = event.target.closest('button');
     if (!button || !activeRoute) return;
     const form = button.closest('[data-delivery]');
-    if (button.hasAttribute('data-end-route')) {
+    if (button.hasAttribute('data-route-logout')) {
+      act(button, () => authApi.signOut(auth));
+    } else if (button.hasAttribute('data-end-route')) {
       act(button, async () => {
         if (startResponse?.state !== 'ready' || !eventsLoaded || currentStopIndex() >= 0) return;
         const version = loadVersion;
-        await dbApi.updateDoc(startRef(activeRoute), {state: 'ended', endedAt: serverTime()});
-        if (active && version === loadVersion) say('Route ended. The owner can see that it has been closed out.');
+        try {
+          await dbApi.updateDoc(startRef(activeRoute), {state: 'ended', endedAt: serverTime()});
+        } catch (error) {
+          if (error.code === 'permission-denied') {
+            throw new Error('End route could not be saved. Ask the owner to check the published End route rules and try again.');
+          }
+          throw error;
+        }
+        if (!active || version !== loadVersion) return;
+        startResponse = {...startResponse, state: 'ended'};
+        overview = '';
+        renderDriver();
+        details.querySelector('#route-complete-title')?.focus();
       });
     } else if (button.hasAttribute('data-abort-delivery')) {
       const box = nextDeliveryBox();
