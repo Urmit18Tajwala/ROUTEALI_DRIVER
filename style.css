@@ -84,10 +84,19 @@ body[data-portal="driver"] button { min-height: 44px; }
 .start-panel { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 
 .route-overview-actions { padding-top: 10px; }
-.stop-map { height: 340px; margin-bottom: 10px; border-radius: 8px; background: #edf3f5; }
-.route-pin { display: grid; place-items: center; border: 2px solid #fff; border-radius: 50%;
-  background: #20527b; color: #fff; font-size: 12px; font-weight: 750; }
-.route-pin.current-pin { background: #116747; }
+.stop-map { height: clamp(340px, 64vh, 660px); margin-bottom: 10px; border-radius: 8px; background: #edf3f5; }
+.route-pin {
+  display: grid; place-items: center; border: 2px solid #fff; border-radius: 6px;
+  background: #246847; color: #fff; font-size: 14px; font-weight: 750; line-height: 1;
+  box-shadow: 0 2px 5px #17382d55;
+}
+.route-pin::after {
+  position: absolute; left: calc(50% - 5px); bottom: -4px; width: 8px; height: 8px;
+  border-right: 2px solid white; border-bottom: 2px solid white;
+  background: inherit; content: ''; transform: rotate(45deg);
+}
+.route-pin.current-pin { background: #194b72; }
+
 .delivery-review-actions { margin-top: 14px; }
 
 .route-summary { margin: 0 0 12px; }

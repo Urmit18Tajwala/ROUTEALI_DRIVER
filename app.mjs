@@ -738,16 +738,10 @@ function driverDesk(uid) {
     const element = details.querySelector('#stop-map');
     const message = details.querySelector('#stop-map-message');
     const leaflet = window.L;
-    const pins = new Map();
-    let withoutPin = 0;
-    route.stops.forEach((stop, index) => {
-      if (!validPoint(stop.point)) { withoutPin++; return; }
-      const {lat, lon} = stop.point;
-      const key = lat + ',' + lon;
-      if (!pins.has(key)) pins.set(key, {coordinates: [lat, lon], stops: []});
-      pins.get(key).stops.push({number: index + 1, label: stopLabel(stop)});
-    });
-    if (!pins.size) {
+    const pins = route.stops.flatMap((stop, index) => validPoint(stop.point)
+      ? [{coordinates: [stop.point.lat, stop.point.lon], number: index + 1, label: stopLabel(stop)}] : []);
+    const withoutPin = route.stops.length - pins.length;
+    if (!pins.length) {
       message.textContent = 'No map pins were saved for this route. Ask the owner to generate a new route.';
       return;
     }
@@ -757,26 +751,81 @@ function driverDesk(uid) {
     }
     element.hidden = false;
     const current = startResponse?.state === 'ready' && eventsLoaded ? currentStopIndex() + 1 : 0;
-    stopMap = leaflet.map(element, {scrollWheelZoom: false});
-    leaflet.tileLayer(routingConfig.mapTiles, {attribution: routingConfig.mapAttribution, maxZoom: 19}).addTo(stopMap);
-    for (const {coordinates, stops} of pins.values()) {
-      const number = stops[0].number;
+    const map = leaflet.map(element, {scrollWheelZoom: false});
+    stopMap = map;
+    leaflet.tileLayer(routingConfig.mapTiles, {attribution: routingConfig.mapAttribution, maxZoom: 19}).addTo(map);
+    for (const pin of pins) {
       const icon = leaflet.divIcon({
-        className: 'route-pin' + (stops.some(stop => stop.number === current) ? ' current-pin' : ''),
-        html: String(number) + (stops.length > 1 ? '+' : ''), iconSize: [30, 30], iconAnchor: [15, 15]
+        className: 'route-pin' + (pin.number === current ? ' current-pin' : ''),
+        html: String(pin.number), iconSize: [36, 34], iconAnchor: [18, 34]
       });
       const popup = document.createElement('div');
-      for (const stop of stops) {
-        const line = document.createElement('div');
-        line.textContent = stop.number + '. ' + stop.label;
-        popup.append(line);
-      }
-      leaflet.marker(coordinates, {icon, title: 'Stop ' + number}).bindPopup(popup).addTo(stopMap);
+      popup.textContent = 'Stop ' + pin.number + ' · ' + pin.label;
+      pin.marker = leaflet.marker(pin.coordinates, {
+        icon, title: 'Stop ' + pin.number, zIndexOffset: pin.number === current ? 1000 : 0
+      }).bindPopup(popup).addTo(map);
     }
-    const bounds = [...pins.values()].map(pin => pin.coordinates);
-    if (bounds.length === 1) stopMap.setView(bounds[0], 16);
-    else stopMap.fitBounds(bounds, {padding: [24, 24], maxZoom: 16});
-    message.textContent = withoutPin ? withoutPin + ' stops have no saved map pin. See All stops for every address.' : '';
+    const bounds = pins.map(pin => pin.coordinates);
+    if (bounds.length === 1) map.setView(bounds[0], 16);
+    else map.fitBounds(bounds, {padding: [48, 48], maxZoom: 16});
+    const priority = pins.findIndex(pin => pin.number === current);
+    if (priority > 0) pins.unshift(...pins.splice(priority, 1));
+    const layout = () => positionStopPins(map, leaflet, pins);
+    layout();
+    map.on('moveend resize', layout);
+    message.textContent = pins.length + ' of ' + route.stops.length + ' stops on the map.'
+      + (withoutPin ? ' See All stops for addresses without saved pins.' : '');
+  }
+
+  function positionStopPins(map, leaflet, pins) {
+    const bounds = map.getSize();
+    const placed = new Map();
+    const width = 40;
+    const height = 38;
+    const cell = point => [Math.floor(point.x / width), Math.floor(point.y / height)];
+    function hasSpace(point) {
+      if (point.x < 20 || point.x > bounds.x - 20 || point.y < 36 || point.y > bounds.y - 10) return false;
+      const [column, row] = cell(point);
+      for (let x = column - 1; x <= column + 1; x++) {
+        for (let y = row - 1; y <= row + 1; y++) {
+          if (placed.get(x + ',' + y)?.some(other =>
+            Math.abs(point.x - other.x) < width && Math.abs(point.y - other.y) < height)) return false;
+        }
+      }
+      return true;
+    }
+
+    function positionFor(anchor) {
+      if (hasSpace(anchor)) return anchor;
+      for (let ring = 1; ring <= 5; ring++) {
+        for (let y = -ring; y <= ring; y++) {
+          for (let x = -ring; x <= ring; x++) {
+            if (Math.max(Math.abs(x), Math.abs(y)) !== ring) continue;
+            const candidate = leaflet.point(anchor.x + x * width, anchor.y + y * height);
+            if (hasSpace(candidate)) return candidate;
+          }
+        }
+      }
+      return anchor;
+    }
+
+    for (const pin of pins) {
+      const anchor = map.latLngToContainerPoint(pin.coordinates);
+      const inside = anchor.x >= 0 && anchor.x <= bounds.x && anchor.y >= 0 && anchor.y <= bounds.y;
+      const display = inside ? positionFor(anchor) : anchor;
+      if (inside) {
+        const key = cell(display).join(',');
+        if (!placed.has(key)) placed.set(key, []);
+        placed.get(key).push(display);
+      }
+      const moved = display.x !== anchor.x || display.y !== anchor.y;
+      const destination = moved ? map.containerPointToLatLng(display) : pin.coordinates;
+      pin.marker.setLatLng(destination);
+      if (moved && !pin.connector) {
+        pin.connector = leaflet.polyline([], {color: '#31634c', weight: 1.5, opacity: 0.85, interactive: false}).addTo(map);
+      }
+      pin.connector?.setLatLngs(moved ? [pin.coordinates, destination] : []);
+    }
   }
 
   function startPanel() {
