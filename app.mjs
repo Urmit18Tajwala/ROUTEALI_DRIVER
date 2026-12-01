@@ -20,6 +20,8 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 })[char]);
 const status = (text, type = '') => '<span class="badge ' + esc(type) + '">' + esc(text) + '</span>';
 const directions = address => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address);
+const drivingDirections = address => 'https://www.google.com/maps/dir/?api=1&destination='
+  + encodeURIComponent(address) + '&travelmode=driving&dir_action=navigate';
 const localText = (id, value) => { const node = document.getElementById(id); if (node) node.textContent = value; };
 const list = snap => snap.docs.map(row => ({...row.data(), id: row.id}));
 
@@ -691,7 +693,7 @@ function driverDesk(uid) {
     const stop = activeRoute.stops[index];
     return '<section class="card"><p class="muted">Current stop ' + (index + 1) + ' of ' + activeRoute.stops.length + '</p>'
       + '<h2>' + esc(stopLabel(stop)) + '</h2>'
-      + '<a target="_blank" rel="noopener noreferrer" href="' + esc(directions(stop.address)) + '">Open in Maps</a>'
+      + '<a target="_blank" rel="noopener noreferrer" href="' + esc(drivingDirections(stop.address)) + '">Start driving directions</a>'
       + (stop.kind === 'delivery' ? stop.boxes.map(driverBox).join('') : '<div class="stop">'
         + '<button type="button" data-depot="' + esc(stop.id) + '">Mark depot stop complete</button></div>') + '</section>';
   }
