@@ -662,10 +662,12 @@ function driverDesk(uid) {
       ? (route.warehouseMeters / 1000).toLocaleString('en-AU', {maximumFractionDigits: 1}) + ' km estimated'
       : 'Available on newly planned routes';
     details.innerHTML = '<section class="card"><h2>Route ' + route.number + '</h2>'
+      + '<details class="route-summary"' + (started ? '' : ' open') + '>'
+      + '<summary class="button secondary">Route details</summary>'
       + '<dl class="route-overview"><div><dt>Stops</dt><dd>' + route.stops.length + '</dd>'
       + (deliveries < route.stops.length ? '<small>' + deliveries + ' customer stops</small>' : '') + '</div>'
       + '<div><dt>Boxes</dt><dd>' + route.boxCount + '</dd></div>'
-      + '<div><dt>Warehouse-to-warehouse distance</dt><dd>' + esc(distance) + '</dd></div></dl>'
+      + '<div><dt>Warehouse-to-warehouse distance</dt><dd>' + esc(distance) + '</dd></div></dl></details>'
       + (started ? '<p>' + processed + '/' + route.boxCount + ' boxes processed</p>'
         + '<p class="muted gps-text" id="gps-text" aria-live="polite">' + esc(complete ? 'Route complete. Live location sharing has ended.'
           : gpsState || 'Keep this page open to share live location until the route is complete.') + '</p>'

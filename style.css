@@ -89,3 +89,9 @@ body[data-portal="driver"] button { min-height: 44px; }
   background: #20527b; color: #fff; font-size: 12px; font-weight: 750; }
 .route-pin.current-pin { background: #116747; }
 .delivery-review-actions { margin-top: 14px; }
+
+.route-summary { margin: 0 0 12px; }
+.route-summary > summary { list-style: none; min-height: 44px; }
+.route-summary > summary::-webkit-details-marker { display: none; }
+.route-summary > summary:focus-visible { outline-offset: 3px; }
+.route-summary[open] > summary { margin-bottom: 8px; }
