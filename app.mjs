@@ -592,7 +592,9 @@ function driverDesk(uid) {
       manifest = loaded.data()?.boxes || {};
       stopStart = watch(ref('routes', route.id, 'starts', route.assignmentKey), snap => {
         if (!active || loadVersion !== version || snap.metadata.hasPendingWrites) return;
+        const wasReady = startResponse?.state === 'ready';
         startResponse = snap.data() || null;
+        if (!wasReady && startResponse?.state === 'ready') overview = '';
         startLoaded = true;
         prompt = '';
         renderDriver();
@@ -603,8 +605,10 @@ function driverDesk(uid) {
         const updated = Object.fromEntries(confirmed.map(row => [row.id, row.data()]));
         const ids = Object.keys(updated);
         if (eventsLoaded && ids.length === Object.keys(events).length && ids.every(id => Object.hasOwn(events, id))) return;
+        const previousStop = eventsLoaded ? currentStopIndex() : null;
         events = updated;
         eventsLoaded = true;
+        if (previousStop !== null && previousStop !== currentStopIndex()) overview = '';
         renderDriver();
       }, report);
     } catch (error) {
@@ -636,7 +640,7 @@ function driverDesk(uid) {
       + (overview === 'list') + '" aria-controls="stop-overview">All stops</button>'
       + '<button type="button" class="secondary" data-overview="map" aria-expanded="'
       + (overview === 'map') + '" aria-controls="stop-overview">Route map</button></div></section>'
-      + renderStopOverview(route) + (started ? renderCurrentStop() : '');
+      + (overview ? renderStopOverview(route) : '<div id="stop-overview" hidden></div>' + (started ? renderCurrentStop() : ''));
     if (overview === 'map') showStopMap(route);
   }
 
@@ -668,16 +672,17 @@ function driverDesk(uid) {
   }
 
   function renderStopOverview(route) {
-    if (!overview) return '<div id="stop-overview" hidden></div>';
+    const back = '<button type="button" class="secondary" data-overview-back>'
+      + (startResponse?.state === 'ready' ? 'Back to current stop' : 'Back to route summary') + '</button>';
     if (overview === 'map') return '<section class="card" id="stop-overview"><h2 tabindex="-1">Route map</h2>'
       + '<div id="stop-map" class="stop-map" aria-label="Map of all stops on your route" hidden></div>'
-      + '<p id="stop-map-message" class="muted"></p></section>';
+      + '<p id="stop-map-message" class="muted"></p>' + back + '</section>';
     const current = eventsLoaded && startResponse?.state === 'ready' ? currentStopIndex() : -1;
     return '<section class="card" id="stop-overview"><h2 tabindex="-1">All stops</h2><ol class="route-stops">'
       + route.stops.map((stop, index) => {
         const state = eventsLoaded && stopIsComplete(stop) ? 'Complete' : index === current ? 'Current stop' : 'Upcoming';
         return '<li><strong>' + esc(stopLabel(stop)) + '</strong> ' + status(state) + '</li>';
-      }).join('') + '</ol></section>';
+      }).join('') + '</ol>' + back + '</section>';
   }
 
   function closeStopMap() {
@@ -766,6 +771,7 @@ function driverDesk(uid) {
     if (!active || loadVersion !== version) return;
     startResponse = {state: 'ready'};
     prompt = '';
+    overview = '';
     startGps();
     renderDriver();
   }
@@ -888,8 +894,8 @@ function driverDesk(uid) {
     const button = event.target.closest('button');
     if (!button || !activeRoute) return;
     const form = button.closest('[data-delivery]');
-    if (button.hasAttribute('data-overview')) {
-      const next = button.dataset.overview;
+    if (button.hasAttribute('data-overview') || button.hasAttribute('data-overview-back')) {
+      const next = button.dataset.overview || overview;
       overview = overview === next ? '' : next;
       renderDriver();
       details.querySelector(overview ? '#stop-overview h2' : '[data-overview="' + next + '"]')?.focus();
