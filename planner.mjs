@@ -228,7 +228,7 @@ async function planStops(groups, options, useWarehouse) {
     const {route, index, reload, travel} = best;
     const [stop] = stops.splice(index, 1);
     if (reload) {
-      addDepot(route, 'reload');
+      addDepot(route, 'reload', points[0]);
       route.spare = CAPACITY;
     }
     route.spare -= stop.boxes.length;
@@ -242,13 +242,13 @@ async function planStops(groups, options, useWarehouse) {
       route.boxes[box.id] = {name: box.name, phone: box.phone, instructions: box.instructions};
       route.emails[box.id] = box.email;
     }
-    route.stops.push({kind: 'delivery', address: stop.address,
+    route.stops.push({kind: 'delivery', address: stop.address, point: points[stop.position],
       boxes: stop.boxes.map(({id, order, box}) => ({id, order, box}))});
   }
   const routes = drafts.filter(route => route.stops.length).map(route => {
     if (options.returnDepot) {
       route.seconds += matrix[route.current][0];
-      addDepot(route, 'return');
+      addDepot(route, 'return', points[0]);
     }
     return {
       manifest: {boxes: route.boxes}, contacts: {boxes: route.emails},
@@ -260,8 +260,8 @@ async function planStops(groups, options, useWarehouse) {
   return {routes, mode, stopCount: groups.length, boxCount: groups.reduce((count, group) => count + group.boxes.length, 0)};
 }
 
-function addDepot(route, kind) {
+function addDepot(route, kind, point) {
   const id = uuid();
   route.eventKinds[id] = 'depot';
-  route.stops.push({id, kind, address: DEPOT});
+  route.stops.push({id, kind, address: DEPOT, point});
 }

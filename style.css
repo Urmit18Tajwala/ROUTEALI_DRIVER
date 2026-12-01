@@ -82,3 +82,9 @@ body[data-portal="driver"] button { min-height: 44px; }
 .route-overview dt { color: var(--muted); font-size: 0.88rem; }
 .route-overview dd { margin: 3px 0 0; font-weight: 750; }
 .start-panel { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+
+.route-overview-actions { padding-top: 10px; }
+.stop-map { height: 340px; margin-bottom: 10px; border-radius: 8px; background: #edf3f5; }
+.route-pin { display: grid; place-items: center; border: 2px solid #fff; border-radius: 50%;
+  background: #20527b; color: #fff; font-size: 12px; font-weight: 750; }
+.route-pin.current-pin { background: #116747; }

@@ -1,5 +1,5 @@
 import {firebaseConfig, routingConfig} from './config.js';
-import {parseRows, planRun} from './planner.mjs';
+import {parseRows, planRun, validPoint} from './planner.mjs';
 
 const app = document.querySelector('#app');
 const title = document.querySelector('#page-title');
@@ -542,7 +542,8 @@ function driverDesk(uid) {
   const select = document.querySelector('#my-route');
   const details = document.querySelector('#driver-details');
   const capturedPhotos = new Map();
-  let camera;
+  let camera, stopMap;
+  let overview = '', eventsLoaded = false;
   let routes = [], activeRoute, assignment, events = {}, manifest = {};
   let watchId, stopEvents, stopStart, loadVersion = 0;
   let startResponse = null, startLoaded = false, prompt = '';
@@ -566,10 +567,13 @@ function driverDesk(uid) {
     }
     haltGps(true);
     closeCamera();
+    closeStopMap();
     stopEvents?.();
     stopStart?.();
     startResponse = null;
     startLoaded = false;
+    eventsLoaded = false;
+    overview = '';
     prompt = '';
     activeRoute = route;
     assignment = route?.assignmentKey;
@@ -593,11 +597,16 @@ function driverDesk(uid) {
         prompt = '';
         renderDriver();
       });
-      stopEvents = watch(collection('routes', route.id, 'events'), snap => {
-        if (!active || loadVersion !== version) return;
-        events = Object.fromEntries(snap.docs.map(row => [row.id, row.data()]));
+      stopEvents = dbApi.onSnapshot(collection('routes', route.id, 'events'), {includeMetadataChanges: true}, snap => {
+        if (!active || loadVersion !== version || (!eventsLoaded && snap.metadata.fromCache)) return;
+        const confirmed = snap.docs.filter(row => !row.metadata.hasPendingWrites);
+        const updated = Object.fromEntries(confirmed.map(row => [row.id, row.data()]));
+        const ids = Object.keys(updated);
+        if (eventsLoaded && ids.length === Object.keys(events).length && ids.every(id => Object.hasOwn(events, id))) return;
+        events = updated;
+        eventsLoaded = true;
         renderDriver();
-      });
+      }, report);
     } catch (error) {
       if (active && loadVersion === version) report(error);
     }
@@ -606,6 +615,7 @@ function driverDesk(uid) {
   function renderDriver() {
     if (!activeRoute) return;
     closeCamera();
+    closeStopMap();
     const route = activeRoute;
     const processed = Object.keys(events).filter(id => route.eventKinds[id] === 'box').length;
     const deliveries = route.stops.filter(stop => stop.kind === 'delivery').length;
@@ -621,15 +631,103 @@ function driverDesk(uid) {
       + (started ? '<p>' + processed + '/' + route.boxCount + ' boxes processed</p>'
         + '<button type="button" data-gps-toggle>' + (watchId === undefined ? 'Resume live location' : 'Stop live location') + '</button>'
         + '<p class="muted gps-text" id="gps-text" aria-live="polite">' + esc(gpsState || 'Keep this page open to continue sharing.') + '</p>'
-        : startPanel()) + '</section>'
-      + (started ? route.stops.map((stop, index) => {
-        const label = stop.kind === 'reload' ? 'Warehouse reload' : stop.kind === 'return' ? 'Return to warehouse' : stop.address;
-        return '<section class="card"><h2>' + (index + 1) + '. ' + esc(label) + '</h2>'
-          + '<a target="_blank" rel="noopener noreferrer" href="' + esc(directions(stop.address)) + '">Open in Maps</a>'
-          + (stop.boxes ? stop.boxes.map(driverBox).join('') : '<div class="stop">'
-            + (events[stop.id] ? status('Complete') : '<button type="button" data-depot="' + esc(stop.id)
-              + '">Mark depot stop complete</button>') + '</div>') + '</section>';
-      }).join('') : '');
+        : startPanel())
+      + '<div class="row route-overview-actions"><button type="button" class="secondary" data-overview="list" aria-expanded="'
+      + (overview === 'list') + '" aria-controls="stop-overview">All stops</button>'
+      + '<button type="button" class="secondary" data-overview="map" aria-expanded="'
+      + (overview === 'map') + '" aria-controls="stop-overview">Route map</button></div></section>'
+      + renderStopOverview(route) + (started ? renderCurrentStop() : '');
+    if (overview === 'map') showStopMap(route);
+  }
+
+  function stopIsComplete(stop) {
+    return stop.kind === 'delivery'
+      ? stop.boxes.every(box => Object.hasOwn(events, box.id))
+      : Object.hasOwn(events, stop.id);
+  }
+
+  function currentStopIndex() {
+    return activeRoute?.stops.findIndex(stop => !stopIsComplete(stop)) ?? -1;
+  }
+
+  function stopLabel(stop) {
+    return stop.kind === 'reload' ? 'Warehouse reload'
+      : stop.kind === 'return' ? 'Return to warehouse' : stop.address;
+  }
+
+  function renderCurrentStop() {
+    if (!eventsLoaded) return '<section class="card"><p>Checking delivery progress…</p></section>';
+    const index = currentStopIndex();
+    if (index < 0) return '<section class="card"><h2>All stops complete</h2></section>';
+    const stop = activeRoute.stops[index];
+    return '<section class="card"><p class="muted">Current stop ' + (index + 1) + ' of ' + activeRoute.stops.length + '</p>'
+      + '<h2>' + esc(stopLabel(stop)) + '</h2>'
+      + '<a target="_blank" rel="noopener noreferrer" href="' + esc(directions(stop.address)) + '">Open in Maps</a>'
+      + (stop.kind === 'delivery' ? stop.boxes.map(driverBox).join('') : '<div class="stop">'
+        + '<button type="button" data-depot="' + esc(stop.id) + '">Mark depot stop complete</button></div>') + '</section>';
+  }
+
+  function renderStopOverview(route) {
+    if (!overview) return '<div id="stop-overview" hidden></div>';
+    if (overview === 'map') return '<section class="card" id="stop-overview"><h2 tabindex="-1">Route map</h2>'
+      + '<div id="stop-map" class="stop-map" aria-label="Map of all stops on your route" hidden></div>'
+      + '<p id="stop-map-message" class="muted"></p></section>';
+    const current = eventsLoaded && startResponse?.state === 'ready' ? currentStopIndex() : -1;
+    return '<section class="card" id="stop-overview"><h2 tabindex="-1">All stops</h2><ol class="route-stops">'
+      + route.stops.map((stop, index) => {
+        const state = eventsLoaded && stopIsComplete(stop) ? 'Complete' : index === current ? 'Current stop' : 'Upcoming';
+        return '<li><strong>' + esc(stopLabel(stop)) + '</strong> ' + status(state) + '</li>';
+      }).join('') + '</ol></section>';
+  }
+
+  function closeStopMap() {
+    stopMap?.remove();
+    stopMap = undefined;
+  }
+
+  function showStopMap(route) {
+    const element = details.querySelector('#stop-map');
+    const message = details.querySelector('#stop-map-message');
+    const leaflet = window.L;
+    const pins = new Map();
+    let withoutPin = 0;
+    route.stops.forEach((stop, index) => {
+      if (!validPoint(stop.point)) { withoutPin++; return; }
+      const {lat, lon} = stop.point;
+      const key = lat + ',' + lon;
+      if (!pins.has(key)) pins.set(key, {coordinates: [lat, lon], stops: []});
+      pins.get(key).stops.push({number: index + 1, label: stopLabel(stop)});
+    });
+    if (!pins.size) {
+      message.textContent = 'No map pins were saved for this route. Ask the owner to generate a new route.';
+      return;
+    }
+    if (!leaflet || !routingConfig.mapTiles) {
+      message.textContent = 'The map is unavailable. Use All stops to see the route list.';
+      return;
+    }
+    element.hidden = false;
+    const current = startResponse?.state === 'ready' && eventsLoaded ? currentStopIndex() + 1 : 0;
+    stopMap = leaflet.map(element, {scrollWheelZoom: false});
+    leaflet.tileLayer(routingConfig.mapTiles, {attribution: routingConfig.mapAttribution, maxZoom: 19}).addTo(stopMap);
+    for (const {coordinates, stops} of pins.values()) {
+      const number = stops[0].number;
+      const icon = leaflet.divIcon({
+        className: 'route-pin' + (stops.some(stop => stop.number === current) ? ' current-pin' : ''),
+        html: String(number) + (stops.length > 1 ? '+' : ''), iconSize: [30, 30], iconAnchor: [15, 15]
+      });
+      const popup = document.createElement('div');
+      for (const stop of stops) {
+        const line = document.createElement('div');
+        line.textContent = stop.number + '. ' + stop.label;
+        popup.append(line);
+      }
+      leaflet.marker(coordinates, {icon, title: 'Stop ' + number}).bindPopup(popup).addTo(stopMap);
+    }
+    const bounds = [...pins.values()].map(pin => pin.coordinates);
+    if (bounds.length === 1) stopMap.setView(bounds[0], 16);
+    else stopMap.fitBounds(bounds, {padding: [24, 24], maxZoom: 16});
+    message.textContent = withoutPin ? withoutPin + ' stops have no saved map pin. See All stops for every address.' : '';
   }
 
   function startPanel() {
@@ -767,6 +865,8 @@ function driverDesk(uid) {
     const form = event.target.closest('form[data-delivery]');
     if (!form || !activeRoute || startResponse?.state !== 'ready') return;
     event.preventDefault();
+    const current = activeRoute.stops[currentStopIndex()];
+    if (!current?.boxes?.some(box => box.id === form.dataset.delivery)) return;
     const button = event.submitter;
     const routeId = activeRoute.id;
     const formData = new FormData(form);
@@ -788,7 +888,12 @@ function driverDesk(uid) {
     const button = event.target.closest('button');
     if (!button || !activeRoute) return;
     const form = button.closest('[data-delivery]');
-    if (button.hasAttribute('data-start-route') || button.hasAttribute('data-start-no') || button.hasAttribute('data-start-cancel')) {
+    if (button.hasAttribute('data-overview')) {
+      const next = button.dataset.overview;
+      overview = overview === next ? '' : next;
+      renderDriver();
+      details.querySelector(overview ? '#stop-overview h2' : '[data-overview="' + next + '"]')?.focus();
+    } else if (button.hasAttribute('data-start-route') || button.hasAttribute('data-start-no') || button.hasAttribute('data-start-cancel')) {
       prompt = button.hasAttribute('data-start-route') ? 'confirm' : button.hasAttribute('data-start-no') ? 'reason' : '';
       renderDriver();
       details.querySelector(prompt === 'confirm' ? '[data-start-yes]' : prompt === 'reason' ? '[data-delay-form] input' : '[data-start-route]')?.focus();
@@ -820,8 +925,12 @@ function driverDesk(uid) {
       updatePhotoCount(form, 0);
       if (camera?.form === form) form.querySelector('[data-open-camera]').disabled = true;
       say();
-    } else if (button.hasAttribute('data-depot')) {
-      act(button, () => saveEvent(activeRoute.id, button.dataset.depot, 'done', ''));
+    } else if (button.hasAttribute('data-depot') && startResponse?.state === 'ready'
+        && activeRoute.stops[currentStopIndex()]?.id === button.dataset.depot) {
+      act(button, async () => {
+        await saveEvent(activeRoute.id, button.dataset.depot, 'done', '');
+        say('Warehouse stop complete.');
+      });
     }
   });
 
@@ -872,6 +981,7 @@ function driverDesk(uid) {
     active = false;
     haltGps(false);
     closeCamera();
+    closeStopMap();
     window.removeEventListener('pagehide', closeCamera);
     stopEvents?.();
     stopStart?.();
