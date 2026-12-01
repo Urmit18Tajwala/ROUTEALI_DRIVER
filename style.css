@@ -8,6 +8,7 @@
   --line: #d8e4dc;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; }
 header { background: white; border-bottom: 1px solid var(--line); }
 .top, main { max-width: 1180px; margin: auto; padding: 16px 24px; }
@@ -69,3 +70,9 @@ body[data-portal="driver"] .hero p { color: #d5e9f8; }
 body[data-portal="driver"] main { max-width: 800px; }
 body[data-portal="driver"] button { min-height: 44px; }
 @media (max-width: 600px) { .portal-grid { grid-template-columns: 1fr; } }
+
+.proof-picker { min-width: 0; margin: 0 0 14px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.proof-picker legend { font-weight: 650; }
+.proof-gallery { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.proof-gallery .proof { max-width: 100%; }
+.proof-camera { display: block; max-width: 100%; width: 100%; max-height: 320px; margin: 10px 0; border-radius: 8px; background: #142c23; object-fit: contain; }

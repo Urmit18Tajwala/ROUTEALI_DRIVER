@@ -1,5 +1,5 @@
 import {firebaseConfig, routingConfig} from './config.js';
-import {DEPOT, parseRows, planRun, sampleBoxes} from './planner.mjs';
+import {parseRows, planRun} from './planner.mjs';
 
 const app = document.querySelector('#app');
 const title = document.querySelector('#page-title');
@@ -10,6 +10,7 @@ const portal = document.body.dataset.portal;
 const portalLabel = roles[portal];
 const templateUrl = new URL('./template.xlsx', import.meta.url).href;
 const routeStates = {draft: 'Draft', released: 'Released', complete: 'Closed'};
+const MAX_PROOF_PHOTOS = 4;
 const statuses = {delivered: 'Delivered', failed: 'Failed', done: 'Complete'};
 const travelModes = {sample: 'Sample travel times', roads: 'Road travel times', estimate: 'Estimated travel times'};
 const clock = new Intl.DateTimeFormat('en-AU', {timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short'});
@@ -192,28 +193,25 @@ function staffDesk(role) {
 
   if (owner) {
     const upload = document.querySelector('#create-run');
-    const create = (button, sample) => act(button, async () => {
+    const create = button => act(button, async () => {
       if (!upload.reportValidity()) return;
       const values = new FormData(upload);
-      let boxes;
-      say(sample ? 'Preparing 200 sample boxes…' : 'Reading the workbook and planning routes…');
-      if (sample) boxes = sampleBoxes();
-      else {
-        const file = values.get('workbook');
-        if (!file?.size || !file.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose an Excel .xlsx file.');
-        if (file.size > 5000000) throw new Error('Choose an Excel file under 5 MB.');
-        const xlsx = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
-        const book = xlsx.read(await file.arrayBuffer(), {type: 'array', sheetRows: 503, sheets: 0});
-        const rows = xlsx.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {header: 1, raw: false, defval: ''});
-        boxes = parseRows(rows);
-      }
+      say('Reading the workbook and planning routes…');
+      const file = values.get('workbook');
+      if (!file?.size || !file.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose an Excel .xlsx file.');
+      if (file.size > 5000000) throw new Error('Choose an Excel file under 5 MB.');
+      const xlsx = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
+      const book = xlsx.read(await file.arrayBuffer(), {type: 'array', sheetRows: 503, sheets: 0});
+      const rows = xlsx.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {header: 1, raw: false, defval: ''});
+      const boxes = parseRows(rows);
       const plan = await planRun(boxes, {
-        ...routingConfig, sample, drivers: Number(values.get('drivers')),
-        reload: values.has('reload'), returnDepot: values.has('return-depot'), useEstimates: values.has('estimates')
+        ...routingConfig, drivers: Number(values.get('drivers')),
+        reload: values.has('reload'),
+        returnDepot: values.has('return-depot'), useEstimates: values.has('estimates')
       });
       if (!active) return;
       const runRef = dbApi.doc(collection('runs'));
-      const name = String(values.get('run-name')).trim() || (sample ? 'Sample run' : 'Delivery run') + ' · ' + time(new Date());
+      const name = String(values.get('run-name')).trim() || 'Delivery run' + ' · ' + time(new Date());
       const batch = dbApi.writeBatch(db);
       batch.set(runRef, {name, createdAt: serverTime(), mode: plan.mode,
         boxCount: plan.boxCount, stopCount: plan.stopCount});
@@ -227,8 +225,7 @@ function staffDesk(role) {
       await batch.commit();
       if (active) say('Run created. Assign drivers before releasing routes.');
     });
-    upload.onsubmit = event => { event.preventDefault(); create(event.submitter, false); };
-    document.querySelector('#make-sample').onclick = event => create(event.currentTarget, true);
+    upload.onsubmit = event => { event.preventDefault(); create(event.submitter); };
     const memberForm = document.querySelector('#member-form');
     memberForm.onsubmit = event => {
       event.preventDefault();
@@ -342,7 +339,7 @@ function staffDesk(role) {
       const label = stop.kind === 'reload' ? 'Warehouse reload' : stop.kind === 'return' ? 'Return to warehouse' : stop.address;
       const labels = (stop.boxes || [{id: stop.id}]).map(box => {
         const proof = owner && box.order
-          ? ' <button type="button" class="secondary" hidden data-proof="' + esc(box.id) + '">View photo</button>' : '';
+          ? ' <button type="button" class="secondary" hidden data-proof="' + esc(box.id) + '">View proof photos</button>' : '';
         return '<div class="row">' + (box.order ? esc(box.order) + ' · Box ' + esc(box.box) : '')
           + ' <span class="badge" data-route-event="' + esc(route.id) + '" data-event-id="' + esc(box.id) + '">Pending</span>' + proof + '</div>';
       }).join('');
@@ -456,11 +453,10 @@ function ownerTools() {
     + '<label>Excel workbook <input name="workbook" type="file" accept=".xlsx"></label>'
     + '<p><a href="' + esc(templateUrl) + '" download>Download Excel template</a></p>'
     + '<label>Available drivers <input name="drivers" type="number" min="1" max="11" value="10" required></label>'
-    + '<label><input type="checkbox" name="reload" checked>Allow Fyshwick reloads</label>'
+    + '<label><input type="checkbox" name="reload">Allow Fyshwick reloads</label>'
     + '<label><input type="checkbox" name="return-depot">Finish at the warehouse</label>'
     + '<label><input type="checkbox" name="estimates">Allow estimated travel times</label>'
-    + '<div class="row"><button type="submit">Upload and plan</button>'
-    + '<button type="button" class="secondary" id="make-sample">Plan 200 sample boxes</button></div></form>'
+    + '<div class="row"><button type="submit">Upload and plan</button></div></form>'
     + '<section class="card"><h2>Staff access</h2><p class="muted">Create an email/password user in Firebase Authentication, then paste their UID.</p>'
     + '<form id="member-form"><label>Firebase user UID <input name="uid" maxlength="128" required></label>'
     + '<label>Display name <input name="name" maxlength="100" required></label><label>Role <select name="role">'
@@ -500,19 +496,27 @@ async function changeRoute(expected, action, next = '') {
 }
 
 async function showProof(button, routeId, id) {
-  const existing = button.parentElement.querySelector('img.proof');
-  if (existing) { existing.remove(); button.textContent = 'View photo'; return; }
-  const proof = await dbApi.getDoc(ref('routes', routeId, 'proofs', id));
-  const source = proof.data()?.image;
-  if (typeof source !== 'string' || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(source)) {
-    throw new Error('The photo is unavailable.');
+  const existing = button.parentElement.querySelector('.proof-gallery');
+  if (existing) {
+    existing.remove();
+    button.textContent = 'View proof photos';
+    return;
   }
-  const image = document.createElement('img');
-  image.className = 'proof';
-  image.src = source;
-  image.alt = 'Proof of delivery';
-  button.parentElement.append(image);
-  button.textContent = 'Hide photo';
+  const proof = (await dbApi.getDoc(ref('routes', routeId, 'proofs', id))).data();
+  const sources = (Array.isArray(proof?.images) ? proof.images : [proof?.image])
+    .filter(source => typeof source === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(source));
+  if (!sources.length) throw new Error('Proof photos are unavailable.');
+  const gallery = document.createElement('div');
+  gallery.className = 'proof-gallery';
+  for (const [index, source] of sources.entries()) {
+    const image = document.createElement('img');
+    image.className = 'proof';
+    image.src = source;
+    image.alt = 'Proof of delivery photo ' + (index + 1);
+    gallery.append(image);
+  }
+  button.parentElement.append(gallery);
+  button.textContent = 'Hide proof photos';
 }
 
 function driverDesk(uid) {
@@ -522,6 +526,8 @@ function driverDesk(uid) {
     + '<div id="driver-details" class="stack"></div></section>';
   const select = document.querySelector('#my-route');
   const details = document.querySelector('#driver-details');
+  const capturedPhotos = new Map();
+  let camera;
   let routes = [], activeRoute, assignment, events = {}, manifest = {};
   let watchId, stopEvents, loadVersion = 0;
   let gpsState = '';
@@ -543,10 +549,12 @@ function driverDesk(uid) {
       return;
     }
     haltGps(true);
+    closeCamera();
     stopEvents?.();
     activeRoute = route;
     assignment = route?.assignmentKey;
     const version = ++loadVersion;
+    capturedPhotos.clear();
     events = {};
     manifest = {};
     if (!route) {
@@ -570,10 +578,11 @@ function driverDesk(uid) {
 
   function renderDriver() {
     if (!activeRoute) return;
+    closeCamera();
     const route = activeRoute;
     const processed = Object.keys(events).filter(id => route.eventKinds[id] === 'box').length;
     details.innerHTML = '<section class="card"><h2>Route ' + route.number + '</h2><p>' + processed + '/' + route.boxCount
-      + ' boxes processed · Depart from ' + esc(DEPOT) + '</p>'
+      + ' boxes processed</p>'
       + '<button type="button" id="toggle-gps">' + (watchId === undefined ? 'Start live GPS' : 'Stop live GPS') + '</button>'
       + '<p class="muted gps-text" id="gps-text">' + esc(gpsState || 'Keep this page open on your phone during the run.') + '</p></section>'
       + route.stops.map((stop, index) => {
@@ -601,11 +610,75 @@ function driverDesk(uid) {
       + (contact.instructions ? '<p>' + esc(contact.instructions) + '</p>' : '')
       + (result ? status(statuses[result.status], result.status) + ' <small>'
         + esc(time(result.at?.toDate()) + (result.reason ? ' · ' + result.reason : '')) + '</small>'
-        : '<form data-delivery="' + esc(box.id) + '"><label>Delivery photo <input type="file" name="photo" accept="image/*" capture="environment"></label>'
+        : '<form data-delivery="' + esc(box.id) + '"><fieldset class="proof-picker"><legend>Delivery proof</legend>'
+          + '<button type="button" data-open-camera'
+          + ((capturedPhotos.get(box.id)?.length || 0) >= MAX_PROOF_PHOTOS ? ' disabled' : '') + '>Open camera</button>'
+          + '<div data-camera-preview hidden><video class="proof-camera" autoplay muted playsinline aria-label="Camera preview"></video>'
+          + '<div class="row"><button type="button" data-capture-photo disabled>Take photo</button>'
+          + '<button type="button" class="secondary" data-close-camera>Close camera</button></div></div>'
+          + '<p data-photo-count aria-live="polite">' + photoCount(capturedPhotos.get(box.id)?.length || 0) + '</p>'
+          + '<button type="button" class="secondary" data-clear-photos'
+          + (capturedPhotos.has(box.id) ? '' : ' hidden') + '>Clear photos</button></fieldset>'
           + '<label>Reason if delivery fails <input name="reason" maxlength="300"></label><div class="row">'
           + '<button type="submit" value="delivered">Mark delivered</button>'
           + '<button type="submit" class="secondary" value="failed">Record failure</button></div></form>') + '</div>';
   }
+
+  function photoCount(count) {
+    return count + ' of ' + MAX_PROOF_PHOTOS + ' photos taken';
+  }
+
+  function updatePhotoCount(form, count) {
+    form.querySelector('[data-photo-count]').textContent = photoCount(count);
+    form.querySelector('[data-clear-photos]').hidden = !count;
+    form.querySelector('[data-open-camera]').disabled = count >= MAX_PROOF_PHOTOS;
+  }
+
+  function closeCamera() {
+    const open = camera;
+    if (!open) return;
+    camera = undefined;
+    open.stream?.getTracks().forEach(track => track.stop());
+    open.video.srcObject = null;
+    open.preview.hidden = true;
+    open.take.disabled = true;
+    const count = capturedPhotos.get(open.form.dataset.delivery)?.length || 0;
+    updatePhotoCount(open.form, count);
+  }
+
+  async function openCamera(form) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Camera access requires an HTTPS page and a supported browser.');
+    }
+    closeCamera();
+    const preview = form.querySelector('[data-camera-preview]');
+    const current = {form, preview, video: preview.querySelector('video'),
+      take: preview.querySelector('[data-capture-photo]')};
+    camera = current;
+    preview.hidden = false;
+    form.querySelector('[data-open-camera]').disabled = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: false,
+        video: {facingMode: {ideal: 'environment'}}});
+      if (camera !== current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      current.stream = stream;
+      current.video.srcObject = stream;
+      await current.video.play();
+      if (camera === current) current.take.disabled = false;
+    } catch (error) {
+      if (camera !== current) return;
+      closeCamera();
+      if (error.name === 'NotAllowedError') {
+        throw new Error('Allow camera access in your browser to take delivery photos.');
+      }
+      throw new Error('The camera could not start. Check that it is available and try again.');
+    }
+  }
+
+  window.addEventListener('pagehide', closeCamera);
 
   details.addEventListener('submit', event => {
     const form = event.target.closest('form[data-delivery]');
@@ -618,22 +691,51 @@ function driverDesk(uid) {
       const outcome = button.value;
       const reason = outcome === 'failed' ? formData.get('reason').trim() : '';
       if (outcome === 'failed' && !reason) throw new Error('Enter a failure reason.');
-      const image = outcome === 'delivered' ? await photoData(formData.get('photo')) : '';
+      const id = form.dataset.delivery;
+      const images = outcome === 'delivered' ? capturedPhotos.get(id) || [] : [];
+      if (outcome === 'delivered' && !images.length) throw new Error('Take at least one proof photo.');
+      if (camera?.form === form) closeCamera();
       if (activeRoute?.id !== routeId) throw new Error('The active route changed. Open the correct route and try again.');
-      await saveEvent(routeId, form.dataset.delivery, outcome, reason, image);
-      say('Box status saved.');
+      await saveEvent(routeId, id, outcome, reason, images);
+      capturedPhotos.delete(id);
+      say(images.length ? 'Delivery saved with ' + images.length + (images.length === 1 ? ' photo.' : ' photos.') : 'Box status saved.');
     });
   });
   details.addEventListener('click', event => {
-    const button = event.target.closest('[data-depot]');
+    const button = event.target.closest('button');
     if (!button || !activeRoute) return;
-    act(button, () => saveEvent(activeRoute.id, button.dataset.depot, 'done', '', ''));
+    const form = button.closest('[data-delivery]');
+    if (button.hasAttribute('data-open-camera')) {
+      say();
+      openCamera(form).catch(report);
+    } else if (button.hasAttribute('data-capture-photo') && camera?.form === form) {
+      try {
+        const id = form.dataset.delivery;
+        const photos = capturedPhotos.get(id) || [];
+        if (photos.length >= MAX_PROOF_PHOTOS) return;
+        const selection = photos.concat(takeProofPhoto(camera.video));
+        capturedPhotos.set(id, selection);
+        updatePhotoCount(form, selection.length);
+        if (selection.length === MAX_PROOF_PHOTOS) closeCamera();
+        else form.querySelector('[data-open-camera]').disabled = true;
+        say();
+      } catch (error) { report(error); }
+    } else if (button.hasAttribute('data-close-camera')) {
+      closeCamera();
+    } else if (button.hasAttribute('data-clear-photos')) {
+      capturedPhotos.delete(form.dataset.delivery);
+      updatePhotoCount(form, 0);
+      if (camera?.form === form) form.querySelector('[data-open-camera]').disabled = true;
+      say();
+    } else if (button.hasAttribute('data-depot')) {
+      act(button, () => saveEvent(activeRoute.id, button.dataset.depot, 'done', ''));
+    }
   });
 
-  async function saveEvent(routeId, id, outcome, reason, image) {
+  async function saveEvent(routeId, id, outcome, reason, images = []) {
     const batch = dbApi.writeBatch(db);
     batch.set(ref('routes', routeId, 'events', id), {status: outcome, reason, at: serverTime(), driverUid: uid});
-    if (image) batch.set(ref('routes', routeId, 'proofs', id), {image});
+    if (images.length) batch.set(ref('routes', routeId, 'proofs', id), {images});
     await batch.commit();
   }
 
@@ -673,28 +775,28 @@ function driverDesk(uid) {
     setGpsText(sharing ? 'Location sharing stopped.' : '');
   }
 
-  return () => { active = false; haltGps(false); stopEvents?.(); stopRoutes(); };
+  return () => {
+    active = false;
+    haltGps(false);
+    closeCamera();
+    window.removeEventListener('pagehide', closeCamera);
+    stopEvents?.();
+    stopRoutes();
+  };
 }
 
-async function photoData(file) {
-  if (!file?.size) throw new Error('Take or upload a delivery photo first.');
-  if (!file.type.startsWith('image/') || file.size > 15000000) throw new Error('Choose an image under 15 MB.');
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    for (const size of [1000, 750, 500, 350]) {
-      const ratio = Math.min(1, size / Math.max(image.width, image.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(image.width * ratio));
-      canvas.height = Math.max(1, Math.round(image.height * ratio));
-      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-      const photo = canvas.toDataURL('image/jpeg', .7);
-      if (photo.length <= 175000) return photo;
-    }
-    throw new Error('That photo could not be compressed. Try a smaller image.');
-  } finally { URL.revokeObjectURL(url); }
+function takeProofPhoto(video) {
+  if (!video.videoWidth || !video.videoHeight) throw new Error('Wait for the camera preview before taking a photo.');
+  const canvas = document.createElement('canvas');
+  for (const size of [1000, 750, 500, 350]) {
+    const ratio = Math.min(1, size / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.max(1, Math.round(video.videoWidth * ratio));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * ratio));
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const photo = canvas.toDataURL('image/jpeg', .7);
+    if (photo.startsWith('data:image/jpeg;base64,') && photo.length <= 175000) return photo;
+  }
+  throw new Error('This photo is too large. Try taking it again.');
 }
 
 setup().catch(error => {
