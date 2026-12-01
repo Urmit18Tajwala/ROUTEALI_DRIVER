@@ -95,3 +95,5 @@ body[data-portal="driver"] button { min-height: 44px; }
 .route-summary > summary::-webkit-details-marker { display: none; }
 .route-summary > summary:focus-visible { outline-offset: 3px; }
 .route-summary[open] > summary { margin-bottom: 8px; }
+.route-controls > .route-summary { margin-bottom: 0; }
+.route-controls > .route-summary[open] + * { margin-top: 12px; }

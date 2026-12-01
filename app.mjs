@@ -546,10 +546,11 @@ async function showProof(button, routeId, id) {
 
 function driverDesk(uid) {
   title.textContent = 'My delivery routes';
-  app.innerHTML = '<section class="stack narrow"><div class="card"><h2>Released routes</h2>'
+  app.innerHTML = '<section class="stack narrow"><div class="card" id="released-routes"><h2>Released routes</h2>'
     + '<label>Route <select id="my-route"><option value="">Waiting for assignments…</option></select></label></div>'
     + '<div id="driver-details" class="stack"></div></section>';
   const select = document.querySelector('#my-route');
+  const releasedRoutes = document.querySelector('#released-routes');
   const details = document.querySelector('#driver-details');
   const capturedPhotos = new Map();
   const deliveryDrafts = new Map();
@@ -605,6 +606,7 @@ function driverDesk(uid) {
     events = {};
     manifest = {};
     select.disabled = false;
+    releasedRoutes.hidden = false;
     if (!route) {
       details.innerHTML = '<p class="muted">Your routes appear here after dispatch releases them.</p>';
       return;
@@ -650,6 +652,7 @@ function driverDesk(uid) {
     const started = startResponse?.state === 'ready';
     const complete = eventsLoaded && currentStopIndex() < 0;
     select.disabled = started && !complete;
+    releasedRoutes.hidden = started && !complete;
     if (started && eventsLoaded) {
       if (!complete) sessionStorage.setItem(trackingKey, route.id);
       else if (!clearedCompletedRoute) {
@@ -661,21 +664,22 @@ function driverDesk(uid) {
     const distance = Number.isInteger(route.warehouseMeters)
       ? (route.warehouseMeters / 1000).toLocaleString('en-AU', {maximumFractionDigits: 1}) + ' km estimated'
       : 'Available on newly planned routes';
-    details.innerHTML = '<section class="card"><h2>Route ' + route.number + '</h2>'
-      + '<details class="route-summary"' + (started ? '' : ' open') + '>'
+    details.innerHTML = '<section class="card route-controls"><details class="route-summary"' + (started ? '' : ' open') + '>'
       + '<summary class="button secondary">Route details</summary>'
+      + '<h2>Route ' + route.number + '</h2>'
       + '<dl class="route-overview"><div><dt>Stops</dt><dd>' + route.stops.length + '</dd>'
       + (deliveries < route.stops.length ? '<small>' + deliveries + ' customer stops</small>' : '') + '</div>'
       + '<div><dt>Boxes</dt><dd>' + route.boxCount + '</dd></div>'
-      + '<div><dt>Warehouse-to-warehouse distance</dt><dd>' + esc(distance) + '</dd></div></dl></details>'
+      + '<div><dt>Warehouse-to-warehouse distance</dt><dd>' + esc(distance) + '</dd></div></dl>'
       + (started ? '<p>' + processed + '/' + route.boxCount + ' boxes processed</p>'
         + '<p class="muted gps-text" id="gps-text" aria-live="polite">' + esc(complete ? 'Route complete. Live location sharing has ended.'
           : gpsState || 'Keep this page open to share live location until the route is complete.') + '</p>'
-        : startPanel())
+        : '')
       + '<div class="row route-overview-actions"><button type="button" class="secondary" data-overview="list" aria-expanded="'
       + (overview === 'list') + '" aria-controls="stop-overview">All stops</button>'
       + '<button type="button" class="secondary" data-overview="map" aria-expanded="'
-      + (overview === 'map') + '" aria-controls="stop-overview">Route map</button></div></section>'
+      + (overview === 'map') + '" aria-controls="stop-overview">Route map</button></div></details>'
+      + (started ? '' : startPanel()) + '</section>'
       + (overview ? renderStopOverview(route) : '<div id="stop-overview" hidden></div>' + (started ? renderCurrentStop() : ''));
     if (overview === 'map') showStopMap(route);
     if (started && eventsLoaded && !complete) startGps();
