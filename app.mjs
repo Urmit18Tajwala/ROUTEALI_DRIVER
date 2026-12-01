@@ -553,7 +553,9 @@ function driverDesk(uid) {
   const details = document.querySelector('#driver-details');
   const capturedPhotos = new Map();
   const deliveryDrafts = new Map();
+  const abortReasons = new Map();
   let deliveryReview = null;
+  let abortBoxId;
   const trackingKey = 'fyshwick-active-route-' + uid;
   let camera, stopMap;
   let gpsTimer, gpsGeneration = 0, clearedCompletedRoute = false;
@@ -597,7 +599,9 @@ function driverDesk(uid) {
     const version = ++loadVersion;
     capturedPhotos.clear();
     deliveryDrafts.clear();
+    abortReasons.clear();
     deliveryReview = null;
+    abortBoxId = undefined;
     events = {};
     manifest = {};
     select.disabled = false;
@@ -696,7 +700,8 @@ function driverDesk(uid) {
     if (index < 0) return '<section class="card"><h2>All stops complete</h2></section>';
     const stop = activeRoute.stops[index];
     const box = nextDeliveryBox();
-    const pending = box && deliveryReview?.id === box.id ? renderDeliveryReview(box) : box ? driverBox(box) : '';
+    const pending = box && deliveryReview?.id === box.id ? renderDeliveryReview(box)
+      : box && abortBoxId === box.id ? renderAbortDelivery(box) : box ? driverBox(box) : '';
     return '<section class="card"><p class="muted">Current stop ' + (index + 1) + ' of ' + activeRoute.stops.length + '</p>'
       + '<h2>' + esc(stopLabel(stop)) + '</h2>'
       + '<a target="_blank" rel="noopener noreferrer" href="' + esc(drivingDirections(stop.address)) + '">Start driving directions</a>'
@@ -827,8 +832,7 @@ function driverDesk(uid) {
 
   function driverBox(box) {
     const contact = manifest[box.id] || {};
-    const draft = deliveryDrafts.get(box.id);
-    const failed = draft?.outcome === 'failed';
+    const notes = deliveryDrafts.get(box.id) || '';
     return '<div class="stop">' + deliveryHeading(box)
       + (contact.instructions ? '<p>' + esc(contact.instructions) + '</p>' : '')
       + '<form data-delivery="' + esc(box.id) + '"><fieldset class="proof-picker"><legend>Delivery proof</legend>'
@@ -840,11 +844,19 @@ function driverDesk(uid) {
       + '<p data-photo-count aria-live="polite">' + photoCount(capturedPhotos.get(box.id)?.length || 0) + '</p>'
       + '<button type="button" class="secondary" data-clear-photos'
       + (capturedPhotos.has(box.id) ? '' : ' hidden') + '>Clear photos</button></fieldset>'
-      + '<label>Delivery outcome <select name="outcome"><option value="delivered"' + (!failed ? ' selected' : '')
-      + '>Delivered</option><option value="failed"' + (failed ? ' selected' : '') + '>Could not deliver</option></select></label>'
-      + '<label>Delivery notes <input name="notes" maxlength="300" placeholder="Required if delivery fails" value="'
-      + esc(draft?.notes || '') + '"></label><div class="row">'
-      + '<button type="submit">Complete delivery</button></div></form></div>';
+      + '<label>Delivery notes <input name="notes" maxlength="300" value="' + esc(notes) + '"></label><div class="row">'
+      + '<button type="submit">Complete delivery</button>'
+      + '<button type="button" class="secondary" data-abort-delivery>Abort delivery</button></div></form></div>';
+  }
+
+  function renderAbortDelivery(box) {
+    return '<section class="stop" aria-labelledby="abort-title"><h3 id="abort-title">Abort delivery</h3>'
+      + deliveryHeading(box) + '<form data-abort-form="' + esc(box.id) + '">'
+      + '<label>Reason for aborting <input name="abortReason" maxlength="300" required value="'
+      + esc(abortReasons.get(box.id) || '') + '"></label><div class="row">'
+      + '<button type="submit">Review abort</button>'
+      + '<button type="button" class="secondary" data-cancel-abort>Back to delivery</button>'
+      + '</div></form></section>';
   }
 
   function renderDeliveryReview(box) {
@@ -852,7 +864,8 @@ function driverDesk(uid) {
     return '<section class="stop" aria-labelledby="review-title"><h3 id="review-title" tabindex="-1">Review delivery</h3>'
       + deliveryHeading(box)
       + '<p><strong>Outcome</strong> ' + esc(outcome === 'failed' ? 'Could not deliver' : 'Delivered') + '</p>'
-      + '<p><strong>Delivery notes</strong> ' + esc(notes || 'None') + '</p>'
+      + '<p><strong>' + (outcome === 'failed' ? 'Abort reason' : 'Delivery notes')
+      + '</strong> ' + esc(notes || 'None') + '</p>'
       + (images.length ? '<div class="proof-gallery">' + images.map((image, i) =>
         '<img class="proof" alt="Proof photo ' + (i + 1) + '" src="' + esc(image) + '">').join('') + '</div>'
         : '<p class="muted">No proof photos will be saved.</p>')
@@ -860,11 +873,7 @@ function driverDesk(uid) {
       + '<button type="button" data-next-delivery>Next delivery</button></div></section>';
   }
 
-  function readDeliveryDraft(form) {
-    const fields = new FormData(form);
-    return {outcome: fields.get('outcome') === 'failed' ? 'failed' : 'delivered',
-      notes: String(fields.get('notes') || '')};
-  }
+  const textFrom = (form, field) => String(new FormData(form).get(field) || '');
 
   function photoCount(count) {
     return count + ' of ' + MAX_PROOF_PHOTOS + ' photos taken';
@@ -935,38 +944,52 @@ function driverDesk(uid) {
       });
       return;
     }
-    const form = event.target.closest('form[data-delivery]');
+    const abortForm = event.target.closest('form[data-abort-form]');
+    const deliveryForm = event.target.closest('form[data-delivery]');
+    const form = abortForm || deliveryForm;
     if (!form || !activeRoute || startResponse?.state !== 'ready') return;
     event.preventDefault();
-    const id = form.dataset.delivery;
+    const id = abortForm ? form.dataset.abortForm : form.dataset.delivery;
     if (nextDeliveryBox()?.id !== id) return;
     act(event.submitter, async () => {
-      const draft = readDeliveryDraft(form);
-      deliveryDrafts.set(id, draft);
-      const notes = draft.notes.trim();
-      const images = draft.outcome === 'delivered' ? capturedPhotos.get(id) || [] : [];
-      if (draft.outcome === 'failed' && !notes) throw new Error('Enter delivery notes for a failed delivery.');
-      if (draft.outcome === 'delivered' && !images.length) throw new Error('Take at least one proof photo.');
-      deliveryReview = {id, outcome: draft.outcome, notes, images};
+      const outcome = abortForm ? 'failed' : 'delivered';
+      const input = textFrom(form, abortForm ? 'abortReason' : 'notes');
+      (abortForm ? abortReasons : deliveryDrafts).set(id, input);
+      const notes = input.trim();
+      const images = abortForm ? [] : capturedPhotos.get(id) || [];
+      if (abortForm && !notes) throw new Error('Enter a reason for aborting this delivery.');
+      if (!abortForm && !images.length) throw new Error('Take at least one proof photo.');
+      deliveryReview = {id, outcome, notes, images};
       renderDriver();
       details.querySelector('#review-title')?.focus();
     });
   });
 
-  for (const eventName of ['input', 'change']) {
-    details.addEventListener(eventName, event => {
-      const form = event.target.closest('form[data-delivery]');
-      if (form) deliveryDrafts.set(form.dataset.delivery, readDeliveryDraft(form));
-    });
-  }
+  details.addEventListener('input', event => {
+    const form = event.target.closest('form[data-delivery]');
+    if (form) deliveryDrafts.set(form.dataset.delivery, textFrom(form, 'notes'));
+    const abortForm = event.target.closest('form[data-abort-form]');
+    if (abortForm) abortReasons.set(abortForm.dataset.abortForm, textFrom(abortForm, 'abortReason'));
+  });
   details.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button || !activeRoute) return;
     const form = button.closest('[data-delivery]');
-    if (button.hasAttribute('data-update-delivery')) {
+    if (button.hasAttribute('data-abort-delivery')) {
+      const box = nextDeliveryBox();
+      if (!box) return;
+      abortBoxId = box.id;
+      renderDriver();
+      details.querySelector('[name="abortReason"]')?.focus();
+    } else if (button.hasAttribute('data-cancel-abort')) {
+      abortBoxId = undefined;
+      renderDriver();
+      details.querySelector('[data-abort-delivery]')?.focus();
+    } else if (button.hasAttribute('data-update-delivery')) {
+      abortBoxId = deliveryReview?.outcome === 'failed' ? deliveryReview.id : undefined;
       deliveryReview = null;
       renderDriver();
-      details.querySelector('form[data-delivery] input[name="notes"]')?.focus();
+      details.querySelector(abortBoxId ? '[name="abortReason"]' : '[name="notes"]')?.focus();
     } else if (button.hasAttribute('data-next-delivery')) {
       act(button, async () => {
         const review = deliveryReview;
@@ -975,6 +998,8 @@ function driverDesk(uid) {
         await saveEvent(activeRoute.id, review.id, review.outcome, review.notes, review.images);
         if (!active || version !== loadVersion) return;
         deliveryDrafts.delete(review.id);
+        abortReasons.delete(review.id);
+        if (abortBoxId === review.id) abortBoxId = undefined;
         capturedPhotos.delete(review.id);
         if (deliveryReview === review) deliveryReview = null;
         say('Delivery details saved.');
