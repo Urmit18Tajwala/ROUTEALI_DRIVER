@@ -284,6 +284,7 @@ function staffDesk(role) {
             watch(collection('routes', route.id, 'events'), updates => {
               events[route.id] = Object.fromEntries(updates.docs.map(entry => [entry.id, entry.data()]));
               renderProgress();
+              renderLocations();
             }),
             watch(collection('routes', route.id, 'starts'), updates => {
               starts[route.id] = Object.fromEntries(updates.docs.map(entry => [entry.id, entry.data()]));
@@ -317,6 +318,8 @@ function staffDesk(role) {
         node.className = 'badge ' + (outcome?.status || '');
         const proof = node.parentElement.querySelector('[data-proof]');
         if (proof) proof.hidden = outcome?.status !== 'delivered';
+        const note = node.parentElement.querySelector('[data-delivery-note]');
+        if (note) note.textContent = outcome?.reason ? 'Delivery notes: ' + outcome.reason : '';
       });
     }
   }
@@ -353,7 +356,8 @@ function staffDesk(role) {
         const proof = owner && box.order
           ? ' <button type="button" class="secondary" hidden data-proof="' + esc(box.id) + '">View proof photos</button>' : '';
         return '<div class="row">' + (box.order ? esc(box.order) + ' · Box ' + esc(box.box) : '')
-          + ' <span class="badge" data-route-event="' + esc(route.id) + '" data-event-id="' + esc(box.id) + '">Pending</span>' + proof + '</div>';
+                    + ' <span class="badge" data-route-event="' + esc(route.id) + '" data-event-id="' + esc(box.id) + '">Pending</span>'
+          + proof + (owner && box.order ? '<small data-delivery-note></small>' : '') + '</div>';
       }).join('');
       return '<li><strong>' + esc(label) + '</strong>' + labels + '</li>';
     }).join('');
@@ -414,11 +418,14 @@ function staffDesk(role) {
   function renderLocations() {
     const now = Date.now();
     const updates = routes.filter(route => route.state === 'released').map(route => {
-      const point = positions[route.id];
+      const outcomes = events[route.id] || {};
+      const finished = route.stops.every(stop => stop.kind === 'delivery'
+        ? stop.boxes.every(box => Object.hasOwn(outcomes, box.id)) : Object.hasOwn(outcomes, stop.id));
+      const point = finished ? null : positions[route.id];
       const last = point?.at?.toMillis();
       const fresh = point && last && now - last < 120000 && point.driverUid === route.driverUid
         && point.assignmentKey === route.assignmentKey;
-      return {route, point: fresh ? point : null};
+      return {route, point: fresh ? point : null, finished};
     });
     const fresh = updates.filter(entry => entry.point);
     if (!map && fresh.length && window.L && routingConfig.mapTiles) {
@@ -440,11 +447,12 @@ function staffDesk(role) {
       }
     }
     const list = document.querySelector('#location-list');
-    list.innerHTML = updates.length ? updates.map(({route, point}) => '<div>'
+    list.innerHTML = updates.length ? updates.map(({route, point, finished}) => '<div>'
       + '<strong>' + esc(driverLabel(route)) + '</strong> · '
       + (point ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(directions(point.lat + ',' + point.lon))
         + '">Open GPS position</a> <small>' + esc(time(point.at.toDate())) + '</small>'
-        : starts[route.id]?.[route.assignmentKey]?.state === 'delayed'
+        : finished ? '<span class="muted">Route complete · live location ended</span>'
+          : starts[route.id]?.[route.assignmentKey]?.state === 'delayed'
           ? '<span class="muted">Driver not ready: ' + esc(starts[route.id][route.assignmentKey].reason) + '</span>'
           : '<span class="muted">Waiting for a recent GPS signal</span>') + '</div>').join('')
       : '<p class="muted">Locations appear after a driver opens a released route and starts sharing.</p>';
@@ -542,7 +550,9 @@ function driverDesk(uid) {
   const select = document.querySelector('#my-route');
   const details = document.querySelector('#driver-details');
   const capturedPhotos = new Map();
+  const trackingKey = 'fyshwick-active-route-' + uid;
   let camera, stopMap;
+  let gpsTimer, gpsGeneration = 0, clearedCompletedRoute = false;
   let overview = '', eventsLoaded = false;
   let routes = [], activeRoute, assignment, events = {}, manifest = {};
   let watchId, stopEvents, stopStart, loadVersion = 0;
@@ -554,7 +564,9 @@ function driverDesk(uid) {
     routes = list(snap).sort((a, b) => a.number - b.number);
     select.innerHTML = routes.length ? routes.map(route => '<option value="' + esc(route.id) + '">Route '
       + route.number + ' · ' + route.boxCount + ' boxes</option>').join('') : '<option value="">No released routes</option>';
-    const next = routes.find(route => route.id === activeRoute?.id) || routes[0];
+    const remembered = sessionStorage.getItem(trackingKey);
+    const next = routes.find(route => route.id === activeRoute?.id)
+      || routes.find(route => route.id === remembered) || routes[0];
     select.value = next?.id || '';
     openRoute(next);
   });
@@ -573,6 +585,7 @@ function driverDesk(uid) {
     startResponse = null;
     startLoaded = false;
     eventsLoaded = false;
+    clearedCompletedRoute = false;
     overview = '';
     prompt = '';
     activeRoute = route;
@@ -581,6 +594,7 @@ function driverDesk(uid) {
     capturedPhotos.clear();
     events = {};
     manifest = {};
+    select.disabled = false;
     if (!route) {
       details.innerHTML = '<p class="muted">Your routes appear here after dispatch releases them.</p>';
       return;
@@ -624,6 +638,16 @@ function driverDesk(uid) {
     const processed = Object.keys(events).filter(id => route.eventKinds[id] === 'box').length;
     const deliveries = route.stops.filter(stop => stop.kind === 'delivery').length;
     const started = startResponse?.state === 'ready';
+    const complete = eventsLoaded && currentStopIndex() < 0;
+    select.disabled = started && !complete;
+    if (started && eventsLoaded) {
+      if (!complete) sessionStorage.setItem(trackingKey, route.id);
+      else if (!clearedCompletedRoute) {
+        clearedCompletedRoute = true;
+        if (sessionStorage.getItem(trackingKey) === route.id) sessionStorage.removeItem(trackingKey);
+        haltGps(true);
+      }
+    }
     const distance = Number.isInteger(route.warehouseMeters)
       ? (route.warehouseMeters / 1000).toLocaleString('en-AU', {maximumFractionDigits: 1}) + ' km estimated'
       : 'Available on newly planned routes';
@@ -633,8 +657,8 @@ function driverDesk(uid) {
       + '<div><dt>Boxes</dt><dd>' + route.boxCount + '</dd></div>'
       + '<div><dt>Warehouse-to-warehouse distance</dt><dd>' + esc(distance) + '</dd></div></dl>'
       + (started ? '<p>' + processed + '/' + route.boxCount + ' boxes processed</p>'
-        + '<button type="button" data-gps-toggle>' + (watchId === undefined ? 'Resume live location' : 'Stop live location') + '</button>'
-        + '<p class="muted gps-text" id="gps-text" aria-live="polite">' + esc(gpsState || 'Keep this page open to continue sharing.') + '</p>'
+        + '<p class="muted gps-text" id="gps-text" aria-live="polite">' + esc(complete ? 'Route complete. Live location sharing has ended.'
+          : gpsState || 'Keep this page open to share live location until the route is complete.') + '</p>'
         : startPanel())
       + '<div class="row route-overview-actions"><button type="button" class="secondary" data-overview="list" aria-expanded="'
       + (overview === 'list') + '" aria-controls="stop-overview">All stops</button>'
@@ -642,6 +666,7 @@ function driverDesk(uid) {
       + (overview === 'map') + '" aria-controls="stop-overview">Route map</button></div></section>'
       + (overview ? renderStopOverview(route) : '<div id="stop-overview" hidden></div>' + (started ? renderCurrentStop() : ''));
     if (overview === 'map') showStopMap(route);
+    if (started && eventsLoaded && !complete) startGps();
   }
 
   function stopIsComplete(stop) {
@@ -758,7 +783,12 @@ function driverDesk(uid) {
 
   async function confirmStart() {
     if (!navigator.geolocation) throw new Error('Live location requires HTTPS and location permission.');
+    if (!eventsLoaded) throw new Error('Wait for the route progress to load.');
     const route = activeRoute;
+    if (currentStopIndex() < 0) {
+      await dbApi.setDoc(startRef(route), {state: 'ready', reason: '', at: serverTime(), driverUid: uid});
+      return;
+    }
     const version = loadVersion;
     const position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve,
       () => reject(new Error('Allow location access and try starting the route again.')),
@@ -772,7 +802,6 @@ function driverDesk(uid) {
     startResponse = {state: 'ready'};
     prompt = '';
     overview = '';
-    startGps();
     renderDriver();
   }
 
@@ -794,7 +823,7 @@ function driverDesk(uid) {
           + '<p data-photo-count aria-live="polite">' + photoCount(capturedPhotos.get(box.id)?.length || 0) + '</p>'
           + '<button type="button" class="secondary" data-clear-photos'
           + (capturedPhotos.has(box.id) ? '' : ' hidden') + '>Clear photos</button></fieldset>'
-          + '<label>Reason if delivery fails <input name="reason" maxlength="300"></label><div class="row">'
+          + '<label>Delivery notes <input name="notes" maxlength="300" placeholder="Required if delivery fails"></label><div class="row">'
           + '<button type="submit" value="delivered">Mark delivered</button>'
           + '<button type="submit" class="secondary" value="failed">Record failure</button></div></form>') + '</div>';
   }
@@ -878,14 +907,14 @@ function driverDesk(uid) {
     const formData = new FormData(form);
     act(button, async () => {
       const outcome = button.value;
-      const reason = outcome === 'failed' ? formData.get('reason').trim() : '';
-      if (outcome === 'failed' && !reason) throw new Error('Enter a failure reason.');
+      const notes = String(formData.get('notes') || '').trim();
+      if (outcome === 'failed' && !notes) throw new Error('Enter delivery notes before recording a failed delivery.');
       const id = form.dataset.delivery;
       const images = outcome === 'delivered' ? capturedPhotos.get(id) || [] : [];
       if (outcome === 'delivered' && !images.length) throw new Error('Take at least one proof photo.');
       if (camera?.form === form) closeCamera();
       if (activeRoute?.id !== routeId) throw new Error('The active route changed. Open the correct route and try again.');
-      await saveEvent(routeId, id, outcome, reason, images);
+      await saveEvent(routeId, id, outcome, notes, images);
       capturedPhotos.delete(id);
       say(images.length ? 'Delivery saved with ' + images.length + (images.length === 1 ? ' photo.' : ' photos.') : 'Box status saved.');
     });
@@ -905,10 +934,7 @@ function driverDesk(uid) {
       details.querySelector(prompt === 'confirm' ? '[data-start-yes]' : prompt === 'reason' ? '[data-delay-form] input' : '[data-start-route]')?.focus();
     } else if (button.hasAttribute('data-start-yes')) {
       act(button, confirmStart);
-    } else if (button.hasAttribute('data-gps-toggle')) {
-      if (watchId === undefined) startGps();
-      else haltGps(true);
-      renderDriver();
+
     } else if (button.hasAttribute('data-open-camera')) {
       say();
       openCamera(form).catch(report);
@@ -953,35 +979,55 @@ function driverDesk(uid) {
   }
 
   function startGps() {
-    if (watchId !== undefined || startResponse?.state !== 'ready') return;
+    if (watchId !== undefined || startResponse?.state !== 'ready' || !eventsLoaded || currentStopIndex() < 0) return;
     if (!navigator.geolocation || !activeRoute) return setGpsText('Location sharing requires HTTPS and GPS permission.');
     const route = activeRoute;
     const reference = locationRef(route);
+    const generation = ++gpsGeneration;
+    const options = {enableHighAccuracy: true, maximumAge: 8000, timeout: 15000};
     let latest = 0;
     let writing = false;
-    watchId = navigator.geolocation.watchPosition(async position => {
-      if (watchId === undefined || route.id !== activeRoute?.id || writing || Date.now() - latest < 20000) return;
+    const reportPosition = async position => {
+      if (generation !== gpsGeneration || writing || Date.now() - latest < 20000) return;
       latest = Date.now();
       writing = true;
       try {
         await dbApi.setDoc(reference, locationData(route, position));
-        if (watchId !== undefined && route.id === activeRoute?.id) setGpsText('Last GPS update ' + time(new Date()));
+        if (generation === gpsGeneration) setGpsText('Live location shared · ' + time(new Date()));
       } catch (error) {
-        if (watchId !== undefined && route.id === activeRoute?.id) setGpsText(errorMessage(error));
+        if (generation === gpsGeneration) setGpsText(errorMessage(error));
       } finally { writing = false; }
-    }, error => setGpsText(error.message), {enableHighAccuracy: true, maximumAge: 8000, timeout: 15000});
+    };
+    const reportFailure = error => {
+      if (generation === gpsGeneration) setGpsText(error.message);
+    };
+    watchId = navigator.geolocation.watchPosition(reportPosition, reportFailure, options);
+    gpsTimer = window.setInterval(() => {
+      if (Date.now() - latest >= 30000 && !writing) {
+        navigator.geolocation.getCurrentPosition(reportPosition, reportFailure, options);
+      }
+    }, 30000);
     setGpsText('Waiting for a GPS reading…');
   }
 
   function haltGps(clearRemote) {
-    const sharing = watchId !== undefined;
-    if (sharing) navigator.geolocation.clearWatch(watchId);
+    ++gpsGeneration;
+    window.clearInterval(gpsTimer);
+    gpsTimer = undefined;
+    if (watchId !== undefined) navigator.geolocation.clearWatch(watchId);
     watchId = undefined;
-    if (sharing && clearRemote && activeRoute) {
-      dbApi.deleteDoc(ref('runs', activeRoute.runId, 'positions', activeRoute.id)).catch(() => {});
+    if (clearRemote && activeRoute) {
+      dbApi.deleteDoc(locationRef(activeRoute)).catch(() => {});
     }
-    setGpsText(sharing ? 'Location sharing stopped.' : '');
+    setGpsText('');
   }
+
+  function pauseLocation() { haltGps(false); }
+  function resumeLocation() {
+    if (active && activeRoute && startResponse?.state === 'ready') renderDriver();
+  }
+  window.addEventListener('pagehide', pauseLocation);
+  window.addEventListener('pageshow', resumeLocation);
 
   return () => {
     active = false;
@@ -989,6 +1035,8 @@ function driverDesk(uid) {
     closeCamera();
     closeStopMap();
     window.removeEventListener('pagehide', closeCamera);
+    window.removeEventListener('pagehide', pauseLocation);
+    window.removeEventListener('pageshow', resumeLocation);
     stopEvents?.();
     stopStart?.();
     stopRoutes();
