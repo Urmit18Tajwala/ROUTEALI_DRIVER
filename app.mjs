@@ -1,5 +1,5 @@
 import {firebaseConfig, routingConfig} from './config.js';
-import {parseRows, planRun, validPoint} from './planner.mjs';
+import {DEPOT, parseRows, planRun, validPoint} from './planner.mjs';
 
 const app = document.querySelector('#app');
 const title = document.querySelector('#page-title');
@@ -18,6 +18,8 @@ const time = date => date ? clock.format(date) : '';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
+const stopComplete = (stop, events) => stop.kind === 'delivery'
+  ? stop.boxes.every(box => Object.hasOwn(events, box.id)) : Object.hasOwn(events, stop.id);
 const status = (text, type = '') => '<span class="badge ' + esc(type) + '">' + esc(text) + '</span>';
 const directions = address => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address);
 const drivingDirections = address => 'https://www.google.com/maps/dir/?api=1&destination='
@@ -311,8 +313,10 @@ function staffDesk(role) {
       const boxesDone = Object.keys(events[route.id] || {}).filter(id => route.eventKinds[id] === 'box').length;
       localText('progress-' + route.id, boxesDone + '/' + route.boxCount + ' boxes processed');
       const start = starts[route.id]?.[route.assignmentKey];
-      localText('readiness-' + route.id, start?.state === 'delayed' ? 'Driver not ready' :
-        start?.state === 'ready' ? 'Driver started' : route.state === 'released' ? 'Awaiting driver start' : '');
+      const ended = start?.state === 'ended' && route.stops.every(stop => stopComplete(stop, events[route.id] || {}));
+      localText('readiness-' + route.id, ended ? 'Driver ended route' : start?.state === 'delayed' ? 'Driver not ready' :
+        start?.state === 'ready' || start?.state === 'ended' ? 'Driver started'
+          : route.state === 'released' ? 'Awaiting driver start' : '');
       localText('delay-' + route.id, start?.state === 'delayed' ? 'Driver reason: ' + start.reason : '');
       routeList.querySelectorAll('[data-route-event="' + route.id + '"]').forEach(node => {
         const outcome = events[route.id]?.[node.dataset.eventId];
@@ -421,8 +425,7 @@ function staffDesk(role) {
     const now = Date.now();
     const updates = routes.filter(route => route.state === 'released').map(route => {
       const outcomes = events[route.id] || {};
-      const finished = route.stops.every(stop => stop.kind === 'delivery'
-        ? stop.boxes.every(box => Object.hasOwn(outcomes, box.id)) : Object.hasOwn(outcomes, stop.id));
+      const finished = route.stops.every(stop => stopComplete(stop, outcomes));
       const point = finished ? null : positions[route.id];
       const last = point?.at?.toMillis();
       const fresh = point && last && now - last < 120000 && point.driverUid === route.driverUid
@@ -649,7 +652,7 @@ function driverDesk(uid) {
     const route = activeRoute;
     const processed = Object.keys(events).filter(id => route.eventKinds[id] === 'box').length;
     const deliveries = route.stops.filter(stop => stop.kind === 'delivery').length;
-    const started = startResponse?.state === 'ready';
+    const started = startResponse?.state === 'ready' || startResponse?.state === 'ended';
     const complete = eventsLoaded && currentStopIndex() < 0;
     select.disabled = started && !complete;
     releasedRoutes.hidden = started && !complete;
@@ -686,9 +689,7 @@ function driverDesk(uid) {
   }
 
   function stopIsComplete(stop) {
-    return stop.kind === 'delivery'
-      ? stop.boxes.every(box => Object.hasOwn(events, box.id))
-      : Object.hasOwn(events, stop.id);
+    return stopComplete(stop, events);
   }
 
   function currentStopIndex() {
@@ -703,7 +704,7 @@ function driverDesk(uid) {
   function renderCurrentStop() {
     if (!eventsLoaded) return '<section class="card"><p>Checking delivery progress…</p></section>';
     const index = currentStopIndex();
-    if (index < 0) return '<section class="card"><h2>All stops complete</h2></section>';
+    if (index < 0) return renderRouteFinish();
     const stop = activeRoute.stops[index];
     const box = nextDeliveryBox();
     const pending = box && deliveryReview?.id === box.id ? renderDeliveryReview(box)
@@ -713,6 +714,16 @@ function driverDesk(uid) {
       + '<a target="_blank" rel="noopener noreferrer" href="' + esc(drivingDirections(stop.address)) + '">Start driving directions</a>'
       + (stop.kind === 'delivery' ? pending : '<div class="stop">'
         + '<button type="button" data-depot="' + esc(stop.id) + '">Mark depot stop complete</button></div>') + '</section>';
+  }
+
+  function renderRouteFinish() {
+    const ended = startResponse?.state === 'ended';
+    return '<section class="card"><h2>' + (ended ? 'Route ended' : 'All stops complete') + '</h2>'
+      + '<p><strong>Fyshwick warehouse</strong><br>' + esc(DEPOT) + '</p>'
+      + '<div class="row"><a class="button secondary" target="_blank" rel="noopener noreferrer" href="'
+      + esc(drivingDirections(DEPOT)) + '">Back to warehouse</a>'
+      + (ended ? '' : '<button type="button" data-end-route>End route</button>')
+      + '</div></section>';
   }
 
   function renderStopOverview(route) {
@@ -1030,7 +1041,14 @@ function driverDesk(uid) {
     const button = event.target.closest('button');
     if (!button || !activeRoute) return;
     const form = button.closest('[data-delivery]');
-    if (button.hasAttribute('data-abort-delivery')) {
+    if (button.hasAttribute('data-end-route')) {
+      act(button, async () => {
+        if (startResponse?.state !== 'ready' || !eventsLoaded || currentStopIndex() >= 0) return;
+        const version = loadVersion;
+        await dbApi.updateDoc(startRef(activeRoute), {state: 'ended', endedAt: serverTime()});
+        if (active && version === loadVersion) say('Route ended. The owner can see that it has been closed out.');
+      });
+    } else if (button.hasAttribute('data-abort-delivery')) {
       const box = nextDeliveryBox();
       if (!box) return;
       abortBoxId = box.id;
