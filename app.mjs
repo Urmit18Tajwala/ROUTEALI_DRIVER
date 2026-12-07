@@ -763,7 +763,8 @@ function driverDesk(uid) {
       : box && abortBoxId === box.id ? renderAbortDelivery(box) : box ? driverBox(box) : '';
     return '<section class="card"><p class="muted">Current stop ' + (index + 1) + ' of ' + activeRoute.stops.length + '</p>'
       + '<h2>' + esc(stopLabel(stop)) + '</h2>'
-      + '<a target="_blank" rel="noopener noreferrer" href="' + esc(drivingDirections(stop.address)) + '">Start driving directions</a>'
+      + '<a class="button directions-button" target="_blank" rel="noopener noreferrer" href="'
+      + esc(drivingDirections(stop.address)) + '">Start directions</a>'
       + (stop.kind === 'delivery' ? pending : '<div class="stop">'
         + '<button type="button" data-depot="' + esc(stop.id) + '">Mark depot stop complete</button></div>') + '</section>';
   }

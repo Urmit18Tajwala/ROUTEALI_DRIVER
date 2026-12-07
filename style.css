@@ -68,7 +68,7 @@ body[data-portal="driver"] { --green: #20527b; --line: #d5e2eb; background: #eef
 body[data-portal="driver"] .hero { background: #163a56; }
 body[data-portal="driver"] .hero p { color: #d5e9f8; }
 body[data-portal="driver"] main { max-width: 800px; }
-body[data-portal="driver"] button { min-height: 44px; }
+body[data-portal="driver"] button, .directions-button { min-height: 44px; }
 @media (max-width: 600px) { .portal-grid { grid-template-columns: 1fr; } }
 
 .proof-picker { min-width: 0; margin: 0 0 14px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }

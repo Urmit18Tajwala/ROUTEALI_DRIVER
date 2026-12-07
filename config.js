@@ -1,13 +1,13 @@
 // Copy the Web app configuration from Firebase Project settings.
 export const firebaseConfig = {
- apiKey: "AIzaSyDaIOFjBCtq0UaYabuEagMYw9gzA1KWuvI",
-  authDomain: "routeali.firebaseapp.com",
-  databaseURL: "https://routeali-default-rtdb.firebaseio.com",
-  projectId: "routeali",
-  storageBucket: "routeali.firebasestorage.app",
-  messagingSenderId: "17553982935",
-  appId: "1:17553982935:web:fb5bd36d84b9d49148b792",
-  measurementId: "G-XMVWZ78S84"
+  apiKey: "AIzaSyAAfb5463JfRkrBcm4V52pBty6GWNqLvaE",
+  authDomain: "dear-today-journal-app.firebaseapp.com",
+  databaseURL: "https://dear-today-journal-app-default-rtdb.firebaseio.com",
+  projectId: "dear-today-journal-app",
+  storageBucket: "dear-today-journal-app.firebasestorage.app",
+  messagingSenderId: "471599854806",
+  appId: "1:471599854806:web:c0669c2e07ea8b71a40577",
+  measurementId: "G-FGWZHWQK6S"
 };
 
 // Use approved HTTPS endpoints that allow requests from your GitHub Pages origin.
