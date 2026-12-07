@@ -77,7 +77,7 @@ function renderSession() {
 }
 
 function login() {
-  title.textContent = portalLabel + ' sign-in';
+  title.textContent = 'WayPoint ' + portalLabel + ' sign-in';
   app.innerHTML = '<form id="login" class="card sign-in"><h2>' + esc(portalLabel) + ' account</h2>'
     + '<label>Email <input name="email" type="email" autocomplete="username" required></label>'
     + '<label>Password <input name="password" type="password" autocomplete="current-password" required></label>'
@@ -101,7 +101,7 @@ function login() {
 }
 
 function blocked(text) {
-  title.textContent = portalLabel + ' access';
+  title.textContent = 'WayPoint ' + portalLabel + ' access';
   app.innerHTML = '<div class="card narrow"><h2>Access unavailable</h2><p>' + esc(text) + '</p></div>';
 }
 
