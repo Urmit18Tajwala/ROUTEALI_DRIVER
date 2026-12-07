@@ -761,8 +761,15 @@ function driverDesk(uid) {
     const box = nextDeliveryBox();
     const pending = box && deliveryReview?.id === box.id ? renderDeliveryReview(box)
       : box && abortBoxId === box.id ? renderAbortDelivery(box) : box ? driverBox(box) : '';
+    const customerName = box ? manifest[box.id]?.name : '';
+    const deliveries = stop.kind === 'delivery';
+    const address = customerName || !deliveries
+      ? '<p class="current-stop-address">' + esc(stop.address) + '</p>' : '';
+    const boxCount = deliveries ? '<p class="current-stop-box-count">' + stop.boxes.length
+      + (stop.boxes.length === 1 ? ' box at this stop' : ' boxes at this stop') + '</p>' : '';
     return '<section class="card"><p class="muted">Current stop ' + (index + 1) + ' of ' + activeRoute.stops.length + '</p>'
-      + '<h2>' + esc(stopLabel(stop)) + '</h2>'
+      + '<h2 class="current-stop-name">' + esc(customerName || stopLabel(stop)) + '</h2>'
+      + address + boxCount
       + '<a class="button directions-button" target="_blank" rel="noopener noreferrer" href="'
       + esc(drivingDirections(stop.address)) + '">Start directions</a>'
       + (stop.kind === 'delivery' ? pending : '<div class="stop">'
@@ -944,7 +951,7 @@ function driverDesk(uid) {
   function deliveryHeading(box) {
     const contact = manifest[box.id] || {};
     const phone = String(contact.phone || '').replace(/[^\d+]/g, '');
-    return '<h3>' + esc(contact.name || box.order) + ' · Box ' + esc(box.box) + '</h3>'
+    return '<h3>Box ' + esc(box.box) + '</h3>'
       + '<p>' + esc(box.order) + (phone ? ' · <a href="tel:' + esc(phone) + '">Call customer</a>' : '') + '</p>';
   }
 

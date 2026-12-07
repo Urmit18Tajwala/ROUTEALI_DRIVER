@@ -69,6 +69,9 @@ body[data-portal="driver"] .hero { background: #163a56; }
 body[data-portal="driver"] .hero p { color: #d5e9f8; }
 body[data-portal="driver"] main { max-width: 800px; }
 body[data-portal="driver"] button, .directions-button { min-height: 44px; }
+.current-stop-name { margin-bottom: 4px; overflow-wrap: anywhere; }
+.current-stop-address { margin-bottom: 6px; overflow-wrap: anywhere; }
+.current-stop-box-count { font-weight: 650; }
 @media (max-width: 600px) { .portal-grid { grid-template-columns: 1fr; } }
 
 .proof-picker { min-width: 0; margin: 0 0 14px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
